@@ -71,7 +71,7 @@ rules:
 
   - when: "probe_internet:internet"
     level: explain
-    explain: "Si la ruta por defecto es el cable (enp12s0), el problema es la salida de anakin: `nmcli -f ipv4.never-default con show enp12s0` tiene que decir yes. Si es wlan0, es el router."
+    explain: "Si la ruta por defecto es el cable (enp12s0), el problema es la salida de anakin. `ip route show default` no debería listar enp12s0: si aparece sin `proto`, es una ruta estática a mano (`sudo ip route del default via 17.13.0.1 dev enp12s0`), y `nmcli con show | grep enp12s0` tiene que mostrar un solo perfil, con ipv4.never-default yes. Si es wlan0, es el router."
 
   - when: "probe_newsletter:linkedin_token"
     level: explain

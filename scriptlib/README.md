@@ -372,7 +372,7 @@ is its own incident (`<script>:<name>`); a probe that cannot run is one too
 | Probe | Every | Checks |
 |---|---|---|
 | `probe_services` | 2 min | `llm` (critical), `embeddings`, `bridge-funes`, `bridge-personal`, `disk` (< 10% free) |
-| `probe_internet` | 5 min | `internet`: 443 on github/linkedin/google; the evidence names the default route's interface |
+| `probe_internet` | 5 min | `internet`: 443 on every host the jobs use (github, tavily, parallel, linkedin, open-meteo) — any one down fails it; the evidence names the default route's interface |
 | `probe_newsletter` | 10 min | `linkedin_token` (≤ 2 days left; expired is critical), `linkedin_posts` (slots due today per `scripts/yoda.crontab` missing from `posted/`) |
 
 ### Setup (once per machine)

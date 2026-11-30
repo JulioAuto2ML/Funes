@@ -918,7 +918,7 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
     // Checked before anything else can run: a second call re-checks links and
     // mails every subscriber again. A dry run or render-only call sends
     // nothing, so it may still go ahead.
-    if (args.value("send", true) && !args.value("dry_run", false)) {
+    if (funes::json_bool(args, "send", true) && !funes::json_bool(args, "dry_run", false)) {
         std::ifstream in(run_path);
         const nlohmann::json existing = nlohmann::json::parse(in, nullptr, false);
         const std::string sent = already_sent_message(existing, publication, date);
@@ -931,7 +931,7 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
         }
     }
 
-    const int min_items = std::max(1, args.value("min_items", pub.min_count));
+    const int min_items = std::max(1, funes::json_int(args, "min_items", pub.min_count));
     // One line per call, before any check can refuse it: on 2026-10-21 an
     // issue went out with 6 of 9 items and nothing recorded how many each
     // attempt had submitted, so "the model picked too few" and "the checks
@@ -1032,8 +1032,8 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
         "--publication", publication,
         date
     };
-    if (args.value("send", true)) argv.push_back("--send");
-    if (args.value("dry_run", false)) argv.push_back("--dry-run");
+    if (funes::json_bool(args, "send", true)) argv.push_back("--send");
+    if (funes::json_bool(args, "dry_run", false)) argv.push_back("--dry-run");
 
     const funes::proc::Result run =
         funes::proc::run_argv(argv, workspace, kPublishTimeoutSeconds, kMaxScriptOutput);

@@ -113,12 +113,61 @@ int test_json_string_survives_a_null_field() {
     return 0;
 }
 
+// ── json_int / json_bool: a model's numbers arrive as strings ────────────────
+
+int test_json_int_reads_a_numeric_string() {
+    // 2026-11-26: the curator sent a number as a string, args.value(key, int)
+    // threw type_error.302, and publish_issue failed twice with "type must be
+    // number, but is string" — the ES issue never went out.
+    const nlohmann::json a = {
+        {"n", 4}, {"s", "4"}, {"neg", "-2"}, {"f", 4.7}, {"pad", " 7 "},
+        {"word", "four"}, {"mixed", "4 items"}, {"empty", ""}, {"null", nullptr},
+        {"b", true}, {"huge", "99999999999999999999"}
+    };
+    CHECK(funes::json_int(a, "n", 0) == 4);
+    CHECK(funes::json_int(a, "s", 0) == 4);
+    CHECK(funes::json_int(a, "neg", 0) == -2);
+    CHECK(funes::json_int(a, "f", 0) == 4);          // truncated, as get<int> would
+    CHECK(funes::json_int(a, "pad", 0) == 7);
+    CHECK(funes::json_int(a, "word", 9) == 9);       // not a number: the default
+    CHECK(funes::json_int(a, "mixed", 9) == 9);
+    CHECK(funes::json_int(a, "empty", 9) == 9);
+    CHECK(funes::json_int(a, "null", 9) == 9);
+    CHECK(funes::json_int(a, "b", 9) == 9);
+    CHECK(funes::json_int(a, "huge", 9) == 9);       // out of range: the default
+    CHECK(funes::json_int(a, "missing", 9) == 9);
+    CHECK(funes::json_int(nlohmann::json::array(), "n", 9) == 9);
+    return 0;
+}
+
+int test_json_bool_reads_a_string() {
+    const nlohmann::json a = {
+        {"t", true}, {"f", false}, {"st", "true"}, {"sf", "False"},
+        {"one", 1}, {"zero", 0}, {"s1", "1"}, {"s0", "0"},
+        {"word", "maybe"}, {"null", nullptr}
+    };
+    CHECK(funes::json_bool(a, "t", false) == true);
+    CHECK(funes::json_bool(a, "f", true) == false);
+    CHECK(funes::json_bool(a, "st", false) == true);
+    CHECK(funes::json_bool(a, "sf", true) == false);
+    CHECK(funes::json_bool(a, "one", false) == true);
+    CHECK(funes::json_bool(a, "zero", true) == false);
+    CHECK(funes::json_bool(a, "s1", false) == true);
+    CHECK(funes::json_bool(a, "s0", true) == false);
+    CHECK(funes::json_bool(a, "word", true) == true);    // unreadable: the default
+    CHECK(funes::json_bool(a, "null", false) == false);
+    CHECK(funes::json_bool(a, "missing", true) == true);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_looks_like_text();
     rc |= test_truncate_utf8_safe();
     rc |= test_dump_safe();
     rc |= test_json_string_survives_a_null_field();
+    rc |= test_json_int_reads_a_numeric_string();
+    rc |= test_json_bool_reads_a_string();
     if (rc == 0) std::cout << "test_text_utils: all tests passed\n";
     return rc;
 }

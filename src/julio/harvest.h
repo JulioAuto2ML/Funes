@@ -22,6 +22,7 @@
 
 #pragma once
 #include "json.hpp"
+#include "search_backends.h"
 #include "tavily.h"
 #include <string>
 #include <vector>
@@ -166,6 +167,23 @@ nlohmann::json pool_record(const std::string& publication,
 // `issues_dir` (newest first by filename, which is the date). A missing
 // directory is not an error — the first run of a publication has no history.
 std::vector<std::string> recently_published(const std::string& issues_dir, int issues);
+
+// ── search ───────────────────────────────────────────────────────────────────
+
+// The engines harvest asks, in order: Tavily, then Parallel. Tavily's news
+// topic and time_range are what the recency window was tuned on, so it stays
+// first whatever FUNES_SEARCH_BACKEND says for web_search; Parallel is there
+// for when Tavily can't be reached. On 2026-11-28 and 11-30 every Tavily call
+// came back "connection error" for hours while Parallel answered (the
+// noticiero searched fine both mornings), and both issues died at harvest.
+std::vector<search::Backend> harvest_backends();
+
+// Runs every query, each answered by the first backend that succeeds
+// (search::run). Hits are appended in query order; a query no backend could
+// answer adds "<query>: <every backend's error>" to `errors`.
+void search_all(const std::vector<tavily::Query>& queries,
+                const std::vector<search::Backend>& backends,
+                std::vector<tavily::Hit>& hits, std::vector<std::string>& errors);
 
 } // namespace funes::harvest
 

@@ -525,6 +525,73 @@ int test_recently_published() {
     return 0;
 }
 
+// ── search fallback ──────────────────────────────────────────────────────────
+
+static funes::search::Backend fake(const std::string& name, const std::string& err,
+                                   std::vector<std::string>* asked = nullptr) {
+    return {name, 200, [name, err, asked](const funes::tavily::Query& q,
+                                          std::vector<funes::tavily::Hit>& out) {
+        if (asked) asked->push_back(name + ":" + q.query);
+        if (err.empty()) out.push_back(hit(name + " says " + q.query, "https://" + name + ".test/a"));
+        return err;
+    }};
+}
+
+static std::vector<funes::tavily::Query> queries(std::initializer_list<const char*> qs) {
+    std::vector<funes::tavily::Query> out;
+    for (const char* q : qs) { funes::tavily::Query t; t.query = q; out.push_back(t); }
+    return out;
+}
+
+int test_search_all_falls_back_per_query() {
+    // 2026-11-28 and 11-30: Tavily answered "connection error" for every query
+    // while Parallel was reachable (the noticiero searched fine both mornings),
+    // and both newsletters died at harvest.
+    std::vector<funes::tavily::Hit> hits;
+    std::vector<std::string> errors;
+    search_all(queries({"ai news", "model release"}),
+               {fake("tavily", "Search request failed: connection error"), fake("parallel", "")},
+               hits, errors);
+    CHECK(hits.size() == 2);
+    CHECK(hits[0].title == "parallel says ai news");
+    CHECK(errors.empty());
+    return 0;
+}
+
+int test_search_all_uses_the_first_backend_that_answers() {
+    std::vector<std::string> asked;
+    std::vector<funes::tavily::Hit> hits;
+    std::vector<std::string> errors;
+    search_all(queries({"q"}), {fake("tavily", "", &asked), fake("parallel", "", &asked)},
+               hits, errors);
+    CHECK(asked == std::vector<std::string>{"tavily:q"});   // no second search
+    CHECK(hits.size() == 1);
+    return 0;
+}
+
+int test_search_all_names_every_backend_when_all_fail() {
+    std::vector<funes::tavily::Hit> hits;
+    std::vector<std::string> errors;
+    search_all(queries({"q1", "q2"}),
+               {fake("tavily", "connection error"), fake("parallel", "HTTP 503")}, hits, errors);
+    CHECK(hits.empty());
+    CHECK(errors.size() == 2);
+    CHECK(errors[0].find("q1: ") == 0);
+    CHECK(errors[0].find("tavily: connection error") != std::string::npos);
+    CHECK(errors[0].find("parallel: HTTP 503") != std::string::npos);
+    return 0;
+}
+
+int test_harvest_backends_tavily_first_then_parallel() {
+    // Tavily's news topic and time_range are what the recency filter was tuned
+    // on, so it stays first; Parallel is there for when it can't be reached.
+    const auto b = harvest_backends();
+    CHECK(b.size() == 2);
+    CHECK(b[0].name == "tavily");
+    CHECK(b[1].name == "parallel");
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_strip_tracking();
@@ -556,6 +623,10 @@ int main() {
     rc |= test_pool_for_model_hides_page_text();
     rc |= test_pool_record_keeps_page_text();
     rc |= test_recently_published();
+    rc |= test_search_all_falls_back_per_query();
+    rc |= test_search_all_uses_the_first_backend_that_answers();
+    rc |= test_search_all_names_every_backend_when_all_fail();
+    rc |= test_harvest_backends_tavily_first_then_parallel();
     if (rc == 0) std::cout << "test_harvest: all tests passed\n";
     return rc;
 }

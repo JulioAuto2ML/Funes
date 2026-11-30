@@ -151,10 +151,25 @@ class Internet(unittest.TestCase):
     def test_default_routes_best_first(self):
         self.assertEqual(probe_internet.default_routes(str(self.route)), ["enp12s0", "wlan0"])
 
-    def test_one_host_answering_is_enough(self):
-        answers = {"a": "a: timeout", "b": ""}
-        c = probe_internet.collect(["a", "b"], str(self.route), lambda h: answers[h])[0]
+    def test_every_host_answering_is_ok(self):
+        c = probe_internet.collect(["a", "b"], str(self.route), lambda h: "")[0]
         self.assertTrue(c["ok"])
+
+    # The 2026-11-27..30 shape: LinkedIn and Parallel answered, Tavily and
+    # Open-Meteo got "Network is unreachable" for 62 hours, and a probe that
+    # was satisfied by any one host never opened an incident.
+    def test_one_host_down_is_a_failure_that_names_it(self):
+        answers = {"a": "a: OSError: [Errno 101] Network is unreachable", "b": ""}
+        c = probe_internet.collect(["a", "b"], str(self.route), lambda h: answers[h])[0]
+        self.assertFalse(c["ok"])
+        self.assertIn("a", c["summary"])
+        self.assertIn("1 of 2", c["summary"])
+        self.assertIn("via enp12s0, wlan0", c["summary"])
+        self.assertIn("Errno 101", c["evidence"])
+
+    def test_the_jobs_hosts_are_checked(self):
+        for host in ("api.tavily.com", "api.open-meteo.com", "api.linkedin.com"):
+            self.assertIn(host, probe_internet.HOSTS)
 
     # The 2026-11-14 shape: nothing answers, the default route is the wired link.
     def test_no_internet_names_the_route(self):

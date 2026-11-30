@@ -6,7 +6,7 @@ run: probe_internet.py
 interpreter: python3
 effects: none
 admin_only: true
-timeout_seconds: 30
+timeout_seconds: 45   # five hosts at six seconds each, if all are down
 output: {format: json}
 probe: {every: 300, fail_after: 2}
 access:

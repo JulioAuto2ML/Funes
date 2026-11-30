@@ -55,4 +55,14 @@ inline std::string dump_safe(const nlohmann::json& j) {
 std::string json_string(const nlohmann::json& obj, const char* key,
                         const std::string& def = "");
 
+// The same, for a number or a flag in a model's tool arguments. A model sends
+// 4 as "4" often enough that obj.value(key, 0) — which throws type_error.302 on
+// a string — took publish_issue down on 2026-11-26 ("type must be number, but
+// is string"), and the Spanish issue never went out. A number, or a string that
+// is exactly one (surrounding spaces allowed), reads as itself; true/false,
+// 1/0 and "true"/"false"/"1"/"0" read as a flag. Anything else — null, a word,
+// out of range — reads as the default.
+int  json_int(const nlohmann::json& obj, const char* key, int def);
+bool json_bool(const nlohmann::json& obj, const char* key, bool def);
+
 } // namespace funes

@@ -3,6 +3,9 @@
 // =============================================================================
 
 #include "text_utils.h"
+#include <cctype>
+#include <limits>
+#include <charconv>
 
 namespace funes {
 
@@ -97,6 +100,45 @@ std::string json_string(const nlohmann::json& obj, const char* key,
     auto it = obj.find(key);
     if (it == obj.end() || !it->is_string()) return def;
     return it->get<std::string>();
+}
+
+int json_int(const nlohmann::json& obj, const char* key, int def) {
+    if (!obj.is_object()) return def;
+    auto it = obj.find(key);
+    if (it == obj.end()) return def;
+    if (it->is_number_integer() || it->is_number_float()) {
+        const double d = it->get<double>();
+        if (d < std::numeric_limits<int>::min() || d > std::numeric_limits<int>::max())
+            return def;
+        return static_cast<int>(d);
+    }
+    if (!it->is_string()) return def;
+    const std::string& s = it->get_ref<const std::string&>();
+    const size_t b = s.find_first_not_of(" \t");
+    if (b == std::string::npos) return def;
+    const size_t e = s.find_last_not_of(" \t");
+    const std::string t = s.substr(b, e - b + 1);
+    int v = 0;
+    const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
+    if (ec != std::errc() || end != t.data() + t.size()) return def;
+    return v;
+}
+
+bool json_bool(const nlohmann::json& obj, const char* key, bool def) {
+    if (!obj.is_object()) return def;
+    auto it = obj.find(key);
+    if (it == obj.end()) return def;
+    if (it->is_boolean()) return it->get<bool>();
+    if (it->is_number_integer()) {
+        const auto n = it->get<int64_t>();
+        return n == 0 ? false : n == 1 ? true : def;
+    }
+    if (!it->is_string()) return def;
+    std::string s = it->get<std::string>();
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (s == "true" || s == "1")  return true;
+    if (s == "false" || s == "0") return false;
+    return def;
 }
 
 } // namespace funes

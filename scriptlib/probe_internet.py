@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Self-healing probe (H0): can this machine reach the internet?
 
-One check: a TCP connection on 443 to any of a few hosts. On 2026-11-14 yoda
-lost the internet because its default route went out the wired link through
-anakin, whose uplink was down, and the first sign was a failed `git pull` in a
-Claude session. The evidence names the interface the default route uses, which
-is usually the answer.
+One check: a TCP connection on 443 to each host the scheduled jobs depend on.
+On 2026-11-14 yoda lost the internet because its default route went out the
+wired link through anakin, whose uplink was down, and the first sign was a
+failed `git pull` in a Claude session. The evidence names the interface the
+default route uses, which is usually the answer.
+
+Every host must answer, not any one of them. From 2026-11-27 20:20 to 11-30
+10:03 the same route reached LinkedIn and Parallel but returned "Network is
+unreachable" for Tavily and Open-Meteo; a probe satisfied by github.com stayed
+green for 62 hours while two newsletters and the TV's weather failed.
 
 Read-only: /proc/net/route and a few connect() calls. No model.
 """
@@ -15,7 +20,10 @@ import os
 import socket
 import sys
 
-HOSTS = ["github.com", "api.linkedin.com", "www.google.com"]
+# What the scheduled work reaches: the deploy (github), newsletter search
+# (tavily, parallel), LinkedIn posts, the TV's weather.
+HOSTS = ["github.com", "api.tavily.com", "search.parallel.ai", "api.linkedin.com",
+         "api.open-meteo.com"]
 TIMEOUT = 6
 
 
@@ -44,17 +52,16 @@ def reachable(host: str) -> str:
 
 
 def collect(hosts=HOSTS, route_file="/proc/net/route", connect=reachable) -> list:
-    errors = []
-    for h in hosts:
-        err = connect(h)
-        if not err:
-            return [{"name": "internet", "ok": True, "summary": f"The internet is reachable ({h}:443)"}]
-        errors.append(err)
+    errors = [err for err in (connect(h) for h in hosts) if err]
+    if not errors:
+        return [{"name": "internet", "ok": True,
+                 "summary": f"The internet is reachable ({len(hosts)} hosts on 443)"}]
+    down = [e.split(":", 1)[0] for e in errors]
     routes = default_routes(route_file)
     via = ", ".join(routes) if routes else "none"
     return [{"name": "internet", "ok": False, "severity": "warning",
-             "summary": f"No internet: none of {', '.join(hosts)} answers on 443 "
-                        f"(default route via {via})",
+             "summary": f"No internet to {len(down)} of {len(hosts)} hosts: "
+                        f"{', '.join(down)} (default route via {via})",
              "evidence": "\n".join(errors)}]
 
 

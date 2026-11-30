@@ -10,6 +10,7 @@
 #include "text_utils.h"
 #include "tools.h"
 #include "page_text.h"
+#include "parallel_search.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -544,7 +545,7 @@ constexpr size_t kMaxPageBytes         = 64 * 1024;
 ToolResult harvest_handler(MemoryStore& memory, const std::string& default_workspace,
                            const std::string& publications_dir,
                            const json& args, const ToolContext& ctx) {
-    const std::string publication = safe_id(args.value("publication", "ai-pulse"));
+    const std::string publication = safe_id(funes::json_string(args, "publication", "ai-pulse"));
     // Log the call before anything can reject it. On 2026-08-26 both of a
     // run's two harvest calls failed inside 22 seconds and left nothing in the
     // journal at all, so the outage could not be diagnosed after the fact —
@@ -585,7 +586,7 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
         }
     }
 
-    std::string date = args.value("date", "");
+    std::string date = funes::json_string(args, "date");
     if (!date.empty() && iso_date(date) != date) {
         std::cerr << "[harvest] REFUSED: bad date " << args["date"].dump()
                   << " — must be YYYY-MM-DD\n";
@@ -593,19 +594,18 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
     }
     if (date.empty()) date = today_local();
 
-    const int per_query = std::clamp(args.value("per_query", pub.per_query), 1, 20);
+    const int per_query = std::clamp(funes::json_int(args, "per_query", pub.per_query), 1, 20);
     const int max_candidates =
-        std::clamp(args.value("max_candidates", pub.max_candidates), 1, 40);
-    const int max_age_days = std::clamp(args.value("max_age_days", pub.max_age_days), 0, 30);
-    const int max_per_source = std::max(0, args.value("max_per_source", pub.max_per_source));
-    const int max_per_story  = std::max(0, args.value("max_per_story", pub.max_per_story));
-    const int dedup_issues = std::max(0, args.value("dedup_against_last_issues",
+        std::clamp(funes::json_int(args, "max_candidates", pub.max_candidates), 1, 40);
+    const int max_age_days = std::clamp(funes::json_int(args, "max_age_days", pub.max_age_days), 0, 30);
+    const int max_per_source = std::max(0, funes::json_int(args, "max_per_source", pub.max_per_source));
+    const int max_per_story  = std::max(0, funes::json_int(args, "max_per_story", pub.max_per_story));
+    const int dedup_issues = std::max(0, funes::json_int(args, "dedup_against_last_issues",
                                                     pub.dedup_against_last_issues));
-    const std::string time_range = args.value("time_range", pub.time_range);
+    const std::string time_range = funes::json_string(args, "time_range", pub.time_range);
 
     // ── 1. search ────────────────────────────────────────────────────────────
-    std::vector<tavily::Hit> hits;
-    std::vector<std::string> query_errors;
+    std::vector<tavily::Query> searches;
     for (const auto& q : queries) {
         tavily::Query tq;
         tq.query       = q;
@@ -619,11 +619,13 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
                                       pub.exclude_domains.end());
         }
         tq.include_domains = pub.include_domains;
-        std::vector<tavily::Hit> got;
-        const std::string err = tavily::search(tq, got);
-        if (!err.empty()) query_errors.push_back(q + ": " + err);
-        else hits.insert(hits.end(), got.begin(), got.end());
+        searches.push_back(std::move(tq));
     }
+    std::vector<tavily::Hit> hits;
+    std::vector<std::string> query_errors;
+    search_all(searches, harvest_backends(), hits, query_errors);
+    for (const auto& e : query_errors)
+        std::cerr << "[harvest] search failed: " << e.substr(0, 300) << "\n";
     if (hits.empty()) {
         std::string why = "No search results for any query.";
         for (const auto& e : query_errors) why += "\n  " + e;
@@ -741,6 +743,24 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
 }
 
 } // namespace
+
+std::vector<search::Backend> harvest_backends() {
+    // Parallel's snippet cut is irrelevant here: harvest keeps no snippet, it
+    // fetches every page. Only the order and the functions matter.
+    return {{"tavily", tavily::kSnippetLimit, tavily::search},
+            {"parallel", tavily::kSnippetLimit, parallel::search}};
+}
+
+void search_all(const std::vector<tavily::Query>& queries,
+                const std::vector<search::Backend>& backends,
+                std::vector<tavily::Hit>& hits, std::vector<std::string>& errors) {
+    for (const auto& q : queries) {
+        int used = -1;
+        const std::string err = search::run(backends, q, hits, used);
+        if (!err.empty()) errors.push_back(q.query + ": " + err);
+    }
+}
+
 } // namespace funes::harvest
 
 void register_harvest_tool(ToolRegistry& reg, MemoryStore& memory,
