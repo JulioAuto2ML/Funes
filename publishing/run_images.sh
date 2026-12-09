@@ -30,6 +30,9 @@
 #   FUNES_PUBLISH_DIR  default <checkout>/data/newsletter
 #   LLAMA_CTL          default ~/launch_llama.sh        LLM_MODEL  default: whatever serves :8080, else qwen9b
 #   COMFY_DIR / COMFY_PYTHON / COMFY_PORT / COMFY_ARGS
+#   VRAM_WAIT_S / RESTORE_VRAM_WAIT_S   how long to wait for the GPU to empty before
+#                      rendering / before giving the model back (default 120 / 300)
+#   RESTORE_ATTEMPTS   times the model is started before giving up (default 3)
 #   WAIT_SENT_S        how long to wait for the run record (default 3600)
 #   GENERATE_TIMEOUT_S hard ceiling on rendering (default 2400)
 #
@@ -82,7 +85,9 @@ BACKFILL_CMD="${BACKFILL_CMD:-python3 $SCRIPT_DIR/generate_images.py $DAY --dir 
 
 VRAM_USED_MB_CMD="${VRAM_USED_MB_CMD:-}"
 VRAM_FREE_BELOW_MB="${VRAM_FREE_BELOW_MB:-2000}"
-VRAM_WAIT_S="${VRAM_WAIT_S:-60}"
+VRAM_WAIT_S="${VRAM_WAIT_S:-120}"
+RESTORE_VRAM_WAIT_S="${RESTORE_VRAM_WAIT_S:-300}"
+RESTORE_ATTEMPTS="${RESTORE_ATTEMPTS:-3}"
 COMFY_WAIT_S="${COMFY_WAIT_S:-180}"
 LLM_WAIT_S="${LLM_WAIT_S:-600}"
 WAIT_SENT_S="${WAIT_SENT_S:-3600}"
@@ -152,20 +157,50 @@ stop_comfy() {
     COMFY_PID=""
 }
 
+# A model that was stopped mid-reply can take longer than VRAM_WAIT_S to let go
+# of the GPU. Starting it onto a GPU that is still full does not queue: it dies
+# loading (2026-12-05: 800 MB free, out of memory at 35 s) and nothing is left
+# serving. So the restore waits for the memory itself, and starts again if the
+# model did not come up.
+model_died() {
+    local f="$LLAMA_PID_DIR/llama_$LLM_MODEL.pid" pid
+    [ -e "$f" ] || return 1
+    pid=$(cat "$f" 2>/dev/null) || return 1
+    ! kill -0 "$pid" 2>/dev/null
+}
+
+wait_for_vram() {
+    local limit=$1 waited=0
+    while [ "$(vram_used_mb)" -ge "$VRAM_FREE_BELOW_MB" ]; do
+        [ "$waited" -ge "$limit" ] && return 1
+        sleep 1; waited=$(( waited + 1 ))
+    done
+}
+
 restore() {
     local rc=$?
     trap - EXIT
     [ -n "$GEN_PID" ] && kill -TERM "$GEN_PID" 2>/dev/null
     stop_comfy
-    log "giving the GPU back: starting $LLM_MODEL"
-    "$LLAMA_CTL" start "$LLM_MODEL" 9>&-
-    local waited=0
-    until $HEALTH_CMD 2>/dev/null; do
-        if [ "$waited" -ge "$LLM_WAIT_S" ]; then
-            log "FAILED: $LLM_MODEL not healthy after ${LLM_WAIT_S}s — Funes has no model"
+    local attempt=1 waited
+    while :; do
+        if $HEALTH_CMD 2>/dev/null; then break; fi
+        wait_for_vram "$RESTORE_VRAM_WAIT_S" \
+            || log "VRAM still in use after ${RESTORE_VRAM_WAIT_S}s ($(vram_used_mb) MB); starting anyway"
+        log "giving the GPU back: starting $LLM_MODEL (attempt $attempt of $RESTORE_ATTEMPTS)"
+        "$LLAMA_CTL" start "$LLM_MODEL" 9>&-
+        waited=0
+        until $HEALTH_CMD 2>/dev/null; do
+            if [ "$waited" -ge "$LLM_WAIT_S" ] || model_died; then break; fi
+            sleep "$POLL_S"; waited=$(( waited + POLL_S ))
+        done
+        if $HEALTH_CMD 2>/dev/null; then break; fi
+        if [ "$attempt" -ge "$RESTORE_ATTEMPTS" ]; then
+            log "FAILED: $LLM_MODEL not healthy after $attempt attempt(s) — Funes has no model"
             exit 5
         fi
-        sleep "$POLL_S"; waited=$(( waited + POLL_S ))
+        log "$LLM_MODEL did not come up; trying again"
+        attempt=$(( attempt + 1 ))
     done
     log "$LLM_MODEL is healthy again (exit $rc)"
     exit "$rc"

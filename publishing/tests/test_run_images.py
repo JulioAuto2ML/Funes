@@ -96,9 +96,10 @@ class Env:
                    LOCK_FILE=str(self.dir / "lock"),
                    WAIT_SENT_S="2", POLL_S="1", VRAM_WAIT_S="3",
                    COMFY_WAIT_S="10", LLM_WAIT_S="5", GENERATE_TIMEOUT_S="20",
-                   **{"BACKFILL_CMD": "true",   # never reach for a real LLM in a test
-                      "LLAMA_PID_DIR": str(self.dir / "no-pids"),   # not this host's
-                      **extra})
+                   RESTORE_VRAM_WAIT_S="3",
+                   BACKFILL_CMD="true",   # never reach for a real LLM in a test
+                   LLAMA_PID_DIR=str(self.dir / "no-pids"))   # not this host's
+        env.update(extra)
         p = subprocess.run(["bash", str(SCRIPT), "ai-pulse"], env=env,
                            capture_output=True, text=True, timeout=60)
         events = [l for l in self.log.read_text().splitlines() if l.strip()]
@@ -157,6 +158,45 @@ class Swap(unittest.TestCase):
         self.assertEqual(p.returncode, 4)
         self.assertNotIn("comfy-up", ev)
         self.assertEqual(ev, ["ctl stop qwen9b", "ctl start qwen9b"])
+
+    def test_the_model_is_not_started_onto_a_gpu_that_is_still_full(self):
+        # 2026-12-05: qwen27b was mid-reply when it was stopped and took longer
+        # than the wait to let go. The script gave up on the images and started
+        # the model anyway, onto 800 MB free; it died loading and nobody retried,
+        # so Funes had no model for four days.
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            count = e.dir / "vram_calls"
+            e.vram = e._script(
+                "vram_slow.sh",
+                f'n=$(cat {count} 2>/dev/null || echo 0); echo $((n+1)) > {count}\n'
+                f'if [ "$n" -ge 6 ]; then echo 100; else echo 14000; fi\n')
+            e.ctl = e._script(
+                "ctl_vram.sh",
+                f'echo "ctl $* vram=$({e.vram})" >> {e.log}\n')
+            p, ev = e.run(VRAM_WAIT_S="2", RESTORE_VRAM_WAIT_S="20")
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        starts = [x for x in ev if x.startswith("ctl start")]
+        self.assertEqual(len(starts), 1, ev)
+        self.assertIn("vram=100", starts[0])
+
+    def test_a_model_that_does_not_come_up_is_started_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            e.health = e._script(
+                "health2.sh",
+                f'[ "$(grep -c "ctl start" {e.log})" -ge 2 ]\n')
+            p, ev = e.run(LLM_WAIT_S="2")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(ev.count("ctl start qwen9b"), 2, ev)
+
+    def test_a_model_that_never_comes_up_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            e.health = e._script("health3.sh", "exit 1\n")
+            p, ev = e.run(LLM_WAIT_S="1", RESTORE_ATTEMPTS="2")
+        self.assertEqual(p.returncode, 5, p.stdout + p.stderr)
+        self.assertEqual(ev.count("ctl start qwen9b"), 2, ev)
 
     def test_comfy_is_really_gone_afterwards(self):
         with tempfile.TemporaryDirectory() as tmp:
