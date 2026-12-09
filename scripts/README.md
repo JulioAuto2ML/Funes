@@ -62,6 +62,8 @@ Features:
 | `whatsapp-autoresponder.service` | the autoresponder script against funes on :8485. Needs `FUNES_SERVICE_TOKEN`, `WHATSAPP_WHITELIST` and `FUNES_API_URL` in `config/funes.local`, plus a `funes jid-map` per sender |
 | `whatsapp-bridge.service` | the personal WhatsApp bridge (port 8090), binary in `third-party/whatsapp-mcp/whatsapp-bridge/`, session in `data/whatsapp/store` |
 | `whatsapp-bridge-funes.service` | the dedicated Funes WhatsApp bridge (port 8091), same binary, session in `data/whatsapp/store-funes` |
+| `llm_watchdog.sh` | Starts the model that was serving when :8080 has been down three checks in a row — not while `run_images.sh` holds the GPU swap, not onto a full GPU, at most 3 times an hour, paused by `data/llm-watchdog/paused`. |
+| `llm-watchdog.service` + `.timer` | `llm_watchdog.sh` every minute, outside the funes unit (Funes must not restart the model it runs on) |
 | `funes-guardian.service` + `.timer` | `funes_guardian.py watch` every minute, outside the funes unit (it has to work when funes does not) |
 | `yoda.crontab` | the whole of yoda's crontab (newsletter images, LinkedIn posts, Sunday carousels); install with `crontab scripts/yoda.crontab` |
 | `deploy_alternating_editions.sh` | one-off (2026-11-02): pull, build, put the issue cron jobs on alternate days, install `yoda.crontab`, restart |

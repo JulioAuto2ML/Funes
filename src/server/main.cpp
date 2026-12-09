@@ -1071,6 +1071,7 @@ int main(int argc, char** argv) {
             return healer->on_open(i);
         };
         po.quiet_hours = funes::env("FUNES_INCIDENT_QUIET_HOURS", "23-8");
+        po.reminder_seconds = 3600LL * std::max(0, funes::env_int("FUNES_INCIDENT_REMIND_HOURS", 6));
         po.local_hour = [](int64_t now) {
             std::time_t t = static_cast<std::time_t>(now);
             std::tm tm{};

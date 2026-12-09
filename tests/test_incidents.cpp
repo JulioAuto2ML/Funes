@@ -125,8 +125,33 @@ int test_evidence_is_capped() {
     return 0;
 }
 
+// 2026-12-05: the model server was down four days and the one opening notice
+// was the only word. A critical incident that stays open is told again.
+int test_critical_incidents_are_reminded() {
+    IncidentStore s(temp_db("remind"));
+    const int64_t every = 6 * 3600;
+    CheckResult c = fail("probe_services:llm");
+    c.severity = "critical";
+    s.observe(c, 1, 100);
+    s.observe(fail("jobs:1"), 1, 100);              // a warning: never reminded
+    CHECK(s.due_reminders(100 + every, every).empty());   // nobody was told yet
+    for (const auto& i : s.pending_notices()) s.mark_noticed(i.id, false);
+
+    CHECK(s.due_reminders(100 + every - 1, every).empty());
+    auto due = s.due_reminders(100 + every, every);
+    CHECK(due.size() == 1 && due[0].key == "probe_services:llm");
+    s.mark_reminded(due[0].id, 100 + every);
+    CHECK(s.due_reminders(100 + every + 60, every).empty());
+    CHECK(s.due_reminders(100 + 2 * every, every).size() == 1);
+
+    s.observe(pass("probe_services:llm"), 1, 100 + 2 * every);   // resolved: no more
+    CHECK(s.due_reminders(100 + 9 * every, every).empty());
+    return 0;
+}
+
 int main() {
     int rc = 0;
+    rc |= test_critical_incidents_are_reminded();
     rc |= test_one_incident_while_it_keeps_failing();
     rc |= test_a_flaky_check_is_not_an_incident();
     rc |= test_notices_stay_pending_until_marked();

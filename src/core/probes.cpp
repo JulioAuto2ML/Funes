@@ -91,6 +91,11 @@ std::string notice_text(const Incident& i, const std::string& locale) {
     } else if (i.resolved_at > 0) {
         t = (es ? "✅ Resuelto: " : "✅ Resolved: ") + i.summary + " (" + i.key + ", " +
             (es ? "duró " : "lasted ") + duration(i.resolved_at - i.opened_at, es) + ")";
+    } else if (i.reminder) {
+        t = std::string("🚨 ") + (es ? "Sigue sin resolverse (hace " : "Still not resolved (for ") +
+            duration(i.last_seen_at - i.opened_at, es) + "): " + i.summary + "\n(" + i.key + ")";
+        if (!evidence.empty()) t += "\n\n" + evidence;
+        if (!i.action.empty()) t += i.action;
     } else {
         t = (i.severity == "critical" ? "🚨 " : "⚠️ ") +
             std::string(es ? "Funes detectó un problema: " : "Funes found a problem: ") +
@@ -155,6 +160,15 @@ void Runner::send_notices(int64_t now, Report& r) {
             return;
         }
         store_.mark_noticed(i.id, i.resolved_at > 0);
+        ++r.noticed;
+    }
+    if (opt_.reminder_seconds <= 0 || quiet) return;
+    for (const auto& i : store_.due_reminders(now, opt_.reminder_seconds)) {
+        if (!opt_.notify(i)) {
+            next_notice_try_ = now + kNoticeRetrySeconds;
+            return;
+        }
+        store_.mark_reminded(i.id, now);
         ++r.noticed;
     }
 }

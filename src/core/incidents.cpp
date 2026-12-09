@@ -86,6 +86,8 @@ IncidentStore::IncidentStore(const std::string& db_path) {
     )sql");
     // 7.20 (H2): what the healer did about it.
     funes::sqlite::add_column_if_missing(db_, "incidents", "action", "TEXT NOT NULL DEFAULT ''");
+    // 7.25.3: when a reminder last went out (0 = none yet).
+    funes::sqlite::add_column_if_missing(db_, "incidents", "reminded_at", "INTEGER NOT NULL DEFAULT 0");
 }
 
 IncidentStore::~IncidentStore() {
@@ -226,6 +228,24 @@ void IncidentStore::mark_noticed(int64_t id, bool resolved) {
         ? "UPDATE incidents SET noticed_open = 1, noticed_resolved = 1 WHERE id = ?"
         : "UPDATE incidents SET noticed_open = 1 WHERE id = ?");
     s.bind_int64(1, id);
+    s.step();
+}
+
+std::vector<Incident> IncidentStore::due_reminders(int64_t now, int64_t every_seconds) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto out = query(db_,
+        "WHERE resolved_at = 0 AND noticed_open = 1 AND severity = 'critical' "
+        "AND MAX(reminded_at, opened_at) <= ? ORDER BY id",
+        now - every_seconds, true);
+    for (auto& i : out) i.reminder = true;
+    return out;
+}
+
+void IncidentStore::mark_reminded(int64_t id, int64_t now) {
+    std::lock_guard<std::mutex> lock(mu_);
+    Stmt s(db_, "UPDATE incidents SET reminded_at = ? WHERE id = ?");
+    s.bind_int64(1, now);
+    s.bind_int64(2, id);
     s.step();
 }
 

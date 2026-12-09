@@ -171,6 +171,34 @@ int test_critical_ignores_quiet_hours() {
     return 0;
 }
 
+int test_a_critical_incident_is_reminded_until_it_closes() {
+    Fixture f("remind");
+    f.services["checks"][0] = {{"name", "llm"}, {"ok", false}, {"severity", "critical"},
+                               {"summary", "llama-server :8080 does not answer"}};
+    Options o = f.options();
+    o.reminder_seconds = 3600;
+    Runner r(f.store, o);
+    r.tick(1000);
+    CHECK(f.sent.size() == 1);
+    r.tick(1000 + 1800);
+    CHECK(f.sent.size() == 1);
+    f.hour = 3;                                   // quiet hours: not at 3 a.m.
+    r.tick(1000 + 3600);
+    CHECK(f.sent.size() == 1);
+    f.hour = 9;
+    r.tick(1000 + 3600 + 300);
+    CHECK(f.sent.size() == 2);
+    CHECK(f.sent[1].find("Sigue") != std::string::npos);   // says it is still open
+    r.tick(1000 + 3600 + 600);
+    CHECK(f.sent.size() == 2);                    // and then waits another hour
+    f.services["checks"][0]["ok"] = true;
+    r.tick(1000 + 8000);
+    CHECK(f.sent.size() == 3);                    // the "resolved" notice
+    r.tick(1000 + 20000);
+    CHECK(f.sent.size() == 3);
+    return 0;
+}
+
 int test_builtin_probe_and_unreported_checks() {
     Fixture f("builtin");
     std::vector<funes::incidents::CheckResult> jobs = {
@@ -216,6 +244,7 @@ int main() {
     rc |= test_a_probe_that_cannot_run_is_reported();
     rc |= test_notices_wait_for_morning_and_for_the_bridge();
     rc |= test_critical_ignores_quiet_hours();
+    rc |= test_a_critical_incident_is_reminded_until_it_closes();
     rc |= test_builtin_probe_and_unreported_checks();
     rc |= test_probe_manifest();
     if (rc == 0) std::cout << "test_probes: all passed\n";

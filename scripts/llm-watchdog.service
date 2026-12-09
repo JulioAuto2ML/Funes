@@ -1,0 +1,24 @@
+# systemd --user unit for scripts/llm_watchdog.sh: starts the model again when
+# nothing answers on :8080 (see the script for when it holds back). Run every
+# minute by llm-watchdog.timer. Its own unit, outside funes: it has to work
+# when funes does not, and funes is not allowed to restart its own model.
+#
+# Install (on yoda):
+#   cp scripts/llm-watchdog.service scripts/llm-watchdog.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now llm-watchdog.timer
+# Pause it while stopping the model on purpose:
+#   touch ~/Funes/data/llm-watchdog/paused     (rm it to resume)
+
+[Unit]
+Description=llm-watchdog: start the model again when :8080 is down
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/julio/Funes
+ExecStart=/home/julio/Funes/scripts/llm_watchdog.sh
+NoNewPrivileges=yes
+TimeoutStartSec=120
+# llama-server is started detached by launch_llama.sh: it must outlive this
+# oneshot, so the unit must not kill the rest of its cgroup on exit.
+KillMode=process

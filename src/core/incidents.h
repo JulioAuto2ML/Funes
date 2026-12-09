@@ -57,6 +57,9 @@ struct Incident {
     bool        noticed_resolved = false;
     // What the healer did or proposes (heal.h), added to the opening notice.
     std::string action;
+    // Not stored: set on the copies `due_reminders` returns, so the notice
+    // says "still open" instead of announcing it as new.
+    bool        reminder = false;
 };
 
 enum class Transition { None, Opened, Resolved };
@@ -95,6 +98,14 @@ public:
     // After a notice went out. `resolved` also marks the opening as told
     // (one message said both).
     void mark_noticed(int64_t id, bool resolved);
+
+    // Open critical incidents whose people were told, and not told again for
+    // `every_seconds` (the last notice or reminder, else the opening). A
+    // warning waits for a person to look; a critical one that nobody has
+    // answered is said again — the 2026-12-05 model outage was one message
+    // followed by four days of silence.
+    std::vector<Incident> due_reminders(int64_t now, int64_t every_seconds);
+    void mark_reminded(int64_t id, int64_t now);
 
 private:
     sqlite3*   db_ = nullptr;

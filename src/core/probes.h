@@ -66,6 +66,9 @@ struct Options {
     // "23-8": no notices from 23:00 to 07:59 local time, except critical
     // ones. Empty: none.
     std::string quiet_hours;
+    // A critical incident still open this long after its last notice is told
+    // again (never in quiet hours). 0: no reminders.
+    int64_t reminder_seconds = 0;
     // Local hour now, 0–23. Injected for the tests.
     std::function<int(int64_t now)> local_hour;
 };

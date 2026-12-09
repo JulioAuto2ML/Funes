@@ -50,6 +50,11 @@ if(Python3_FOUND)
     add_test(NAME scriptlib_probes
              COMMAND ${Python3_EXECUTABLE} -m unittest scriptlib/tests/test_probes.py
              WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # The model watchdog (7.25.3): when it starts the model, and above all when
+    # it must not (a run_images swap, a full GPU, a pause, a restart loop).
+    add_test(NAME scripts_llm_watchdog
+             COMMAND ${Python3_EXECUTABLE} -m unittest scripts.tests.test_llm_watchdog
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     # retry_post (7.23): one slot of one publication, nothing else accepted.
     add_test(NAME scriptlib_retry_post
              COMMAND ${Python3_EXECUTABLE} -m unittest scriptlib/tests/test_retry_post.py
