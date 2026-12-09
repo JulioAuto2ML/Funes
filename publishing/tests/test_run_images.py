@@ -139,6 +139,28 @@ class Swap(unittest.TestCase):
         self.assertEqual(ev[0], "ctl stop qwen27b")
         self.assertEqual(ev[-1], "ctl start qwen27b")
 
+    def test_the_model_is_chosen_after_the_wait_not_before(self):
+        # 2026-12-09: the run starts at 09:30 and may wait an hour for the issue.
+        # The model was down when it began (default qwen9b); qwen27b was started
+        # meanwhile. It stopped and restarted the wrong one.
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp, status=None)
+            pids = e.dir / "pids"
+            pids.mkdir()
+            record = e.pub / "runs" / "ai-pulse" / f"{DAY}.json"
+            served = subprocess.Popen(["python3", "-c", "import time; time.sleep(60)",
+                                       "--port", "8080", "--host", "x"])
+            helper = subprocess.Popen(["bash", "-c",
+                f'sleep 0.5; echo {served.pid} > {pids}/llama_qwen27b.pid; '
+                f"echo '{{\"status\": \"sent\"}}' > {record}"])
+            try:
+                p, ev = e.run(LLAMA_PID_DIR=str(pids))
+            finally:
+                helper.wait(); served.kill()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(ev[0], "ctl stop qwen27b")
+        self.assertEqual(ev[-1], "ctl start qwen27b")
+
     def test_the_model_comes_back_when_generation_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             p, ev = Env(tmp, generate_rc=7).run()

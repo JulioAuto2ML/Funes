@@ -68,7 +68,8 @@ serving_model() {
     done
     return 1
 }
-LLM_MODEL="${LLM_MODEL:-$(serving_model || echo qwen9b)}"
+# LLM_MODEL is settled after the wait for the issue (below), not here: the run
+# starts at 09:30 and can wait an hour, and the model may change meanwhile.
 LLM_HEALTH_URL="${LLM_HEALTH_URL:-http://127.0.0.1:$LLM_PORT/health}"
 HEALTH_CMD="${HEALTH_CMD:-curl -fsS -m 3 -o /dev/null $LLM_HEALTH_URL}"
 
@@ -128,6 +129,8 @@ until [ "$(record_status)" = "sent" ]; do
     fi
     sleep "$POLL_S"; waited=$(( waited + POLL_S ))
 done
+
+LLM_MODEL="${LLM_MODEL:-$(serving_model || echo qwen9b)}"
 
 # The curator is a small model and has skipped `image_prompt` before. While the
 # LLM is still up, write any missing prompts directly. Best effort: a failure
