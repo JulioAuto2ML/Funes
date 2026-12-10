@@ -7,6 +7,7 @@
 #include "../cron_runner.h"
 #include "../cron_schedule.h"
 #include "../funes_config.h"
+#include "../text_utils.h"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -138,15 +139,34 @@ ToolResult schedule_job_handler(MemoryStore& memory,
             format_epoch(job.next_run_at)};
 }
 
+// One line per job, small enough to stay out of the result store (7.27.1).
+// On 2026-12-10 nine jobs came to over 2 KB — one failed newsletter's output
+// alone was 1.6 KB — so funes got a preview, paged it with read_result, and
+// answered "job #11, 'Recordatorio Relvar 20hs'": the job is #1, "Daily
+// Reminder". A list the model reads whole is one it does not fill in. The
+// task's head is there because a name like "Daily Reminder" does not say
+// what it reminds of; a last run's output only when it did not go well.
+std::string job_line_text(const std::string& s, size_t max_bytes) {
+    std::string out;
+    for (char c : s) out += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    if (out.size() > max_bytes) {
+        funes::truncate_utf8_safe(out, max_bytes);
+        out += "…";
+    }
+    return out;
+}
+
 ToolResult list_jobs_handler(MemoryStore& memory, const json&, const ToolContext& ctx) {
     auto jobs = memory.list_cron_jobs(ctx.user_id);
     if (jobs.empty()) return {"No scheduled jobs."};
 
-    std::ostringstream out;
+    std::vector<std::string> heads;
+    size_t fixed = 0;
     for (const auto& j : jobs) {
-        out << "#" << j.id << " '" << j.name << "' (" << j.kind << ") — schedule '"
-            << j.schedule << "'";
-        if (j.kind == "agent")  out << ", agent=" << j.agent;
+        std::ostringstream out;
+        out << "#" << j.id << " '" << j.name << "' (" << j.kind;
+        if (j.kind == "agent") out << " " << j.agent;
+        out << ") '" << j.schedule << "'";
         if (!j.require_tools.empty()) {
             out << ", requires";
             for (const auto& t : j.require_tools) out << " " << t;
@@ -154,16 +174,34 @@ ToolResult list_jobs_handler(MemoryStore& memory, const json&, const ToolContext
         if (j.kind == "script") out << ", script=" << j.script
                                     << (j.script_args == "{}" ? "" : " " + j.script_args);
         if (j.once) out << (j.done_at ? ", once, done " + format_epoch(j.done_at) : ", once");
-        out << (j.running ? ", running now" : "") << "\n";
-        if (!j.done_at) out << "  next run: " << format_epoch(j.next_run_at) << "\n";
-        out << "  last run: " << format_epoch(j.last_run_at);
+        if (j.running) out << ", running now";
+        if (!j.done_at) out << "; next " << format_epoch(j.next_run_at);
+        out << "; last " << format_epoch(j.last_run_at);
         if (!j.last_status.empty()) {
             out << " (" << j.last_status << ")";
-            if (!j.last_output.empty()) out << " — " << j.last_output;
+            if (j.last_status != "ok" && !j.last_output.empty())
+                out << ": " << job_line_text(j.last_output, 80);
         }
-        out << "\n";
+        heads.push_back(out.str());
+        fixed += heads.back().size() + 12;   // "; task: " + "…" + newline
     }
-    return {out.str()};
+    // What is left under the result store's limit goes to the tasks' heads,
+    // shared evenly: 150 bytes says what a reminder is about ("…tomar tu
+    // Relvar"), 40 still names most. Past that the list is long enough that
+    // a stored preview is the honest outcome.
+    const size_t budget = 1950;
+    const size_t share = fixed >= budget ? 40
+                       : std::clamp<size_t>((budget - fixed) / jobs.size(), 40, 150);
+
+    std::string text;
+    for (size_t k = 0; k < jobs.size(); ++k) {
+        const auto& j = jobs[k];
+        text += heads[k];
+        const std::string& what = j.kind == "agent" ? j.task : j.command;
+        if (!what.empty()) text += "; task: " + job_line_text(what, share);
+        text += "\n";
+    }
+    return {text};
 }
 
 // Case-folded, blanks collapsed: "Daily-Research " is "daily-research".

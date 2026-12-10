@@ -15,6 +15,7 @@
 #include "effects.h"
 #include "permissions.h"
 #include "tools/cron_tool.h"
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -535,6 +536,46 @@ int test_one_shot_jobs_run_once() {
     return 0;
 }
 
+// 7.27.1: the list fits in one tool result. On yoda nine jobs made 2 KB+, the
+// model paged a preview and invented a job ("#11, 'Recordatorio Relvar'").
+int test_list_jobs_is_one_short_line_per_job() {
+    fs::path db = fs::temp_directory_path() / "funes_test_cron_short.db";
+    fs::remove(db);
+    MemoryStore memory(db.string(), nullptr);
+    AgentDefaults defaults;
+    ToolRegistry reg;
+    register_cron_tool(reg, memory, defaults, (fs::temp_directory_path() / "funes_test_cron_ws8").string(),
+                       find_agent);
+    ToolContext ctx{"operator", "s1"};
+    const std::string long_task = "Recordatorio diario. Mandale al usuario con notify_user exactamente "
+                                  "este mensaje: tomar el Relvar. " + std::string(400, 'x');
+    for (int i = 0; i < 9; ++i) {
+        auto r = reg.call("schedule_job", {{"name", "job " + std::to_string(i)}, {"schedule", "0 20 * * *"},
+                                           {"kind", "agent"}, {"agent", "funes"}, {"task", long_task}}, ctx);
+        CHECK(!r.error);
+        const int64_t id = std::stoll(r.text.substr(r.text.find('#') + 1));
+        memory.record_cron_job_run(id, i % 2 == 0, std::string(1600, 'o') + "\nmore", 0);
+    }
+    const std::string listed = reg.call("list_jobs", json::object(), ctx).text;
+    CHECK(listed.size() < 2048);
+    CHECK(std::count(listed.begin(), listed.end(), '\n') == 9);
+    CHECK(listed.find("Recordatorio diario") != std::string::npos);   // the task says what it is
+    CHECK(listed.find("(error): ooo") != std::string::npos);      // a failure says why, briefly
+    CHECK(listed.find("(ok): ") == std::string::npos);            // a success needs no output
+
+    // With room to spare, a task's head is long enough to say what it is for.
+    fs::path db2 = fs::temp_directory_path() / "funes_test_cron_short2.db";
+    fs::remove(db2);
+    MemoryStore one(db2.string(), nullptr);
+    ToolRegistry reg2;
+    register_cron_tool(reg2, one, defaults, (fs::temp_directory_path() / "funes_test_cron_ws9").string(),
+                       find_agent);
+    CHECK(!reg2.call("schedule_job", {{"name", "Daily Reminder"}, {"schedule", "0 20 * * *"},
+                                      {"kind", "agent"}, {"agent", "funes"}, {"task", long_task}}, ctx).error);
+    CHECK(reg2.call("list_jobs", json::object(), ctx).text.find("tomar el Relvar") != std::string::npos);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_stale_running_flags_cleared_at_startup();
@@ -547,6 +588,7 @@ int main() {
     rc |= test_jobs_declare_required_tools();
     rc |= test_cancel_job_needs_the_jobs_name();
     rc |= test_one_shot_jobs_run_once();
+    rc |= test_list_jobs_is_one_short_line_per_job();
     if (rc == 0) std::cout << "test_cron_tool: all tests passed\n";
     return rc;
 }
