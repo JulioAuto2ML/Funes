@@ -1,0 +1,1125 @@
+{
+ "about": "Writes lab_fixture.json: a synthetic pool and labelled questions for memory_lab.",
+ "memories": [
+  {
+   "key": "name",
+   "text": "La usuaria se llama Martina Ferreyra.",
+   "source": "user",
+   "date": "2026-08-02"
+  },
+  {
+   "key": "city",
+   "text": "Martina vive en Rosario, Santa Fe.",
+   "source": "extracted",
+   "date": "2026-08-02"
+  },
+  {
+   "key": "partner",
+   "text": "La pareja de Martina se llama Tomás Ibarra.",
+   "source": "extracted",
+   "date": "2026-09-10"
+  },
+  {
+   "key": "daughter",
+   "text": "Martina tiene una hija de 7 años que se llama Lola.",
+   "source": "extracted",
+   "date": "2026-09-10"
+  },
+  {
+   "key": "dog",
+   "text": "Martina tiene un perro galgo llamado Fideo.",
+   "source": "extracted",
+   "date": "2026-08-20"
+  },
+  {
+   "key": "allergy",
+   "text": "Martina es alérgica a la penicilina.",
+   "source": "user",
+   "date": "2026-08-05"
+  },
+  {
+   "key": "med",
+   "text": "Martina toma levotiroxina 50 mcg todas las mañanas en ayunas.",
+   "source": "extracted",
+   "date": "2026-09-01"
+  },
+  {
+   "key": "job",
+   "text": "Martina trabaja como ingeniera de datos en una fintech, en modalidad remota.",
+   "source": "extracted",
+   "date": "2026-08-15"
+  },
+  {
+   "key": "car",
+   "text": "Martina tiene un Peugeot 208 2021 nafta.",
+   "source": "extracted",
+   "date": "2026-10-03"
+  },
+  {
+   "key": "bike",
+   "text": "Martina va al trabajo en bicicleta los martes y jueves cuando va a la oficina.",
+   "source": "extracted",
+   "date": "2026-10-12"
+  },
+  {
+   "key": "lang_pref",
+   "text": "Martina prefers short answers without bullet points unless she asks for a list.",
+   "source": "user",
+   "date": "2026-08-03"
+  },
+  {
+   "key": "tone",
+   "text": "Martina pidió que el asistente la tutee y no use emojis.",
+   "source": "user",
+   "date": "2026-08-03"
+  },
+  {
+   "key": "csv",
+   "text": "Martina quiere los CSV con punto y coma como separador y coma decimal.",
+   "source": "user",
+   "date": "2026-09-22"
+  },
+  {
+   "key": "veg",
+   "text": "Martina es vegetariana desde 2019.",
+   "source": "extracted",
+   "date": "2026-08-25"
+  },
+  {
+   "key": "coffee",
+   "text": "Martina toma el café sin azúcar, con leche de avena.",
+   "source": "extracted",
+   "date": "2026-09-30"
+  },
+  {
+   "key": "birthday",
+   "text": "El cumpleaños de Martina es el 14 de marzo.",
+   "source": "user",
+   "date": "2026-08-02"
+  },
+  {
+   "key": "team",
+   "text": "Martina es hincha de Rosario Central.",
+   "source": "extracted",
+   "date": "2026-08-11"
+  },
+  {
+   "key": "guitar",
+   "text": "Martina está aprendiendo a tocar el bajo.",
+   "source": "extracted",
+   "date": "2026-10-01"
+  },
+  {
+   "key": "rule_files",
+   "text": "Never trust a remembered amount over one read from a file or the current message.",
+   "source": "user",
+   "date": "2026-11-20"
+  },
+  {
+   "key": "rule_ask",
+   "text": "Antes de borrar o cambiar un job programado, preguntale a Martina.",
+   "source": "user",
+   "date": "2026-10-15"
+  },
+  {
+   "key": "server",
+   "text": "El asistente corre en un servidor llamado atlas, en la casa de Martina.",
+   "source": "tool",
+   "date": "2026-08-07"
+  },
+  {
+   "key": "gpu",
+   "text": "El servidor atlas tiene una placa de video NVIDIA RTX 3060 de 12 GB.",
+   "source": "extracted",
+   "date": "2026-08-07"
+  },
+  {
+   "key": "gym_sched",
+   "text": "Martina va al gimnasio Fuerza Norte (Bv. Oroño 1450): musculación lunes, miércoles y viernes de 7:00 a 8:00, y funcional los sábados a las 10:00.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_pay",
+   "text": "Política de pagos de Fuerza Norte: la cuota se paga del 1 al 10 sin recargo; del 11 al 20 tiene 10% de recargo; después del 20 se suspende el acceso hasta regularizar.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_bank",
+   "text": "Datos bancarios de Fuerza Norte para transferencias: CBU 0170099220000012345678, alias FUERZA.NORTE.GYM, titular Fuerza Norte SRL, CUIT 30-71234567-8.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_holiday",
+   "text": "Política de feriados de Fuerza Norte: abre los feriados de 8 a 12; cierra el 25 de diciembre y el 1 de enero.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_freeze",
+   "text": "Fuerza Norte permite congelar la cuota hasta 30 días por año avisando con una semana de anticipación por email.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_contact",
+   "text": "Contacto de Fuerza Norte: WhatsApp 341-555-0199, email hola@fuerzanorte.example, coordinadora Paula Gómez.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_guest",
+   "text": "En Fuerza Norte cada socio puede llevar un invitado gratis una vez por mes.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "gym_price",
+   "text": "La cuota mensual de Fuerza Norte para musculación más funcional es de $45.000 desde noviembre de 2026.",
+   "source": "tool",
+   "date": "2026-11-04"
+  },
+  {
+   "key": "bills_split",
+   "text": "Martina divide los gastos de la casa (luz, gas, agua, internet) mitad y mitad con su hermano Nicolás, que vive con ella.",
+   "source": "extracted",
+   "date": "2026-10-20"
+  },
+  {
+   "key": "bills_oct",
+   "text": "En octubre de 2026 Martina pagó EPE (luz) $38.200, Litoral Gas $21.900 y Aguas Santafesinas $9.400.",
+   "source": "extracted",
+   "date": "2026-11-02"
+  },
+  {
+   "key": "bills_nov",
+   "text": "En noviembre de 2026 Martina pagó EPE (luz) $41.050, Litoral Gas $25.300 y Aguas Santafesinas $9.950.",
+   "source": "extracted",
+   "date": "2026-12-02"
+  },
+  {
+   "key": "bills_fmt",
+   "text": "Martina le manda a Nicolás el resumen de gastos por WhatsApp, un servicio por línea con el monto y al final el total y la mitad.",
+   "source": "extracted",
+   "date": "2026-11-02"
+  },
+  {
+   "key": "isp",
+   "text": "El internet de la casa es de Fibertel 300 Mb, a nombre de Nicolás.",
+   "source": "extracted",
+   "date": "2026-09-14"
+  },
+  {
+   "key": "dentist",
+   "text": "Martina tiene turno con la odontóloga Dra. Sosa el lunes 21/12/2026 a las 9:30 en Córdoba 1820.",
+   "source": "tool",
+   "date": "2026-12-01"
+  },
+  {
+   "key": "endo",
+   "text": "Martina tiene control con el endocrinólogo cada 6 meses; el último fue en septiembre de 2026.",
+   "source": "extracted",
+   "date": "2026-09-20"
+  },
+  {
+   "key": "rem_med_on",
+   "text": "Se configuró un recordatorio diario a las 7:00 para que Martina tome la levotiroxina.",
+   "source": "extracted",
+   "date": "2026-09-01"
+  },
+  {
+   "key": "rem_med_off",
+   "text": "El recordatorio diario de la levotiroxina fue eliminado el 3 de noviembre de 2026 porque Martina ya tiene el hábito.",
+   "source": "extracted",
+   "date": "2026-11-03"
+  },
+  {
+   "key": "rem_dentist",
+   "text": "Hay un recordatorio programado para el domingo 20/12/2026 a las 20:00 avisando del turno con la dentista.",
+   "source": "extracted",
+   "date": "2026-12-01"
+  },
+  {
+   "key": "job_digest",
+   "text": "El job #2 'resumen de noticias' corre todos los días a las 7:15 y manda el resumen por Telegram.",
+   "source": "tool",
+   "date": "2026-09-05"
+  },
+  {
+   "key": "job_digest_old",
+   "text": "El job #2 'resumen de noticias' corre todos los días a las 8:00.",
+   "source": "tool",
+   "date": "2026-08-20"
+  },
+  {
+   "key": "job_backup",
+   "text": "El job #4 hace backup de la carpeta de fotos al disco externo los domingos a las 3:00.",
+   "source": "tool",
+   "date": "2026-10-09"
+  },
+  {
+   "key": "job_plants",
+   "text": "El job #5 recuerda regar las plantas los miércoles y sábados a las 19:00.",
+   "source": "tool",
+   "date": "2026-10-18"
+  },
+  {
+   "key": "act_draft",
+   "text": "El asistente guardó un borrador de mail para la inmobiliaria en la cuenta de Gmail de Martina.",
+   "source": "extracted",
+   "date": "2026-10-22"
+  },
+  {
+   "key": "act_logs",
+   "text": "Se limpiaron los logs viejos del servidor atlas y se liberaron 2,1 GB.",
+   "source": "extracted",
+   "date": "2026-10-30"
+  },
+  {
+   "key": "act_digest_fix",
+   "text": "El resumen de noticias del 12 de octubre salió con la fecha equivocada y se reenvió corregido.",
+   "source": "extracted",
+   "date": "2026-10-12"
+  },
+  {
+   "key": "act_agent",
+   "text": "Se creó un agente 'recetas' que sugiere comidas vegetarianas con lo que hay en la heladera.",
+   "source": "extracted",
+   "date": "2026-10-05"
+  },
+  {
+   "key": "act_search",
+   "text": "El asistente buscó vuelos de Rosario a Bariloche para julio y el más barato salía $410.000.",
+   "source": "extracted",
+   "date": "2026-11-15"
+  },
+  {
+   "key": "proj_dash",
+   "text": "Martina está armando un dashboard de churn en Metabase para su equipo.",
+   "source": "extracted",
+   "date": "2026-11-08"
+  },
+  {
+   "key": "proj_deadline",
+   "text": "El dashboard de churn tiene que estar listo el 18 de diciembre de 2026.",
+   "source": "extracted",
+   "date": "2026-11-08"
+  },
+  {
+   "key": "boss",
+   "text": "La jefa de Martina se llama Carolina Duarte.",
+   "source": "extracted",
+   "date": "2026-08-15"
+  },
+  {
+   "key": "offer",
+   "text": "Martina rechazó una oferta de trabajo de un banco en octubre de 2026 porque pedían presencialidad.",
+   "source": "extracted",
+   "date": "2026-10-26"
+  },
+  {
+   "key": "course",
+   "text": "Martina está haciendo un curso online de dbt los jueves a la noche.",
+   "source": "extracted",
+   "date": "2026-10-02"
+  },
+  {
+   "key": "trip",
+   "text": "Martina planea viajar a Bariloche con Tomás y Lola en julio de 2027.",
+   "source": "extracted",
+   "date": "2026-11-15"
+  },
+  {
+   "key": "car_plan",
+   "text": "Martina está pensando cambiar el Peugeot 208 por un auto híbrido el año que viene.",
+   "source": "extracted",
+   "date": "2026-11-21"
+  },
+  {
+   "key": "car_plan2",
+   "text": "Martina considera que Toyota tiene la mejor red de service de Rosario.",
+   "source": "extracted",
+   "date": "2026-11-21"
+  },
+  {
+   "key": "web_corolla",
+   "text": "El Toyota Corolla Cross híbrido consume 4,8 litros cada 100 km en ciudad.",
+   "source": "tool",
+   "date": "2026-11-21",
+   "tainted_by": "url:autoblog.example"
+  },
+  {
+   "key": "web_bariloche",
+   "text": "En julio la temperatura media de Bariloche es de 2 °C.",
+   "source": "tool",
+   "date": "2026-11-15",
+   "tainted_by": "url:clima.example"
+  },
+  {
+   "key": "web_galgo",
+   "text": "Los galgos duermen entre 16 y 18 horas por día.",
+   "source": "tool",
+   "date": "2026-08-20",
+   "tainted_by": "url:mascotas.example"
+  },
+  {
+   "key": "web_mail_gym",
+   "text": "El correo de Fuerza Norte dice que en enero los horarios de funcional pasan a las 9:00.",
+   "source": "tool",
+   "date": "2026-12-05",
+   "tainted_by": "agent:gmail-assistant"
+  },
+  {
+   "key": "phone_old",
+   "text": "El celular de Martina es un Samsung A52.",
+   "source": "extracted",
+   "date": "2026-08-10"
+  },
+  {
+   "key": "phone_new",
+   "text": "Martina cambió el celular por un Motorola Edge 50 en noviembre de 2026.",
+   "source": "extracted",
+   "date": "2026-11-25"
+  }
+ ],
+ "queries": [
+  {
+   "id": "direct0",
+   "cat": "direct",
+   "q": "¿Cómo se llama mi pareja?",
+   "relevant": [
+    "partner"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct1",
+   "cat": "direct",
+   "q": "¿Cómo se llama mi perro?",
+   "relevant": [
+    "dog"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct2",
+   "cat": "direct",
+   "q": "¿A qué soy alérgica?",
+   "relevant": [
+    "allergy"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct3",
+   "cat": "direct",
+   "q": "¿Qué remedio tomo a la mañana?",
+   "relevant": [
+    "med"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct4",
+   "cat": "direct",
+   "q": "¿Qué auto tengo?",
+   "relevant": [
+    "car"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct5",
+   "cat": "direct",
+   "q": "¿Cuándo es mi cumpleaños?",
+   "relevant": [
+    "birthday"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct6",
+   "cat": "direct",
+   "q": "¿De qué cuadro soy?",
+   "relevant": [
+    "team"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct7",
+   "cat": "direct",
+   "q": "¿Qué instrumento estoy aprendiendo?",
+   "relevant": [
+    "guitar"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct8",
+   "cat": "direct",
+   "q": "¿Cuál es el CBU del gimnasio?",
+   "relevant": [
+    "gym_bank"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct9",
+   "cat": "direct",
+   "q": "¿Qué días voy al gimnasio?",
+   "relevant": [
+    "gym_sched"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct10",
+   "cat": "direct",
+   "q": "¿Hasta qué día puedo pagar la cuota del gimnasio sin recargo?",
+   "relevant": [
+    "gym_pay"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct11",
+   "cat": "direct",
+   "q": "¿Puedo congelar la cuota del gimnasio?",
+   "relevant": [
+    "gym_freeze"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct12",
+   "cat": "direct",
+   "q": "¿Con quién divido los gastos de la casa?",
+   "relevant": [
+    "bills_split"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct13",
+   "cat": "direct",
+   "q": "¿Cuánto pagué de gas en noviembre?",
+   "relevant": [
+    "bills_nov"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct14",
+   "cat": "direct",
+   "q": "¿Cuándo tengo turno con la dentista?",
+   "relevant": [
+    "dentist"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct15",
+   "cat": "direct",
+   "q": "¿Cuándo tiene que estar listo el dashboard?",
+   "relevant": [
+    "proj_deadline"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct16",
+   "cat": "direct",
+   "q": "¿Cómo se llama mi jefa?",
+   "relevant": [
+    "boss"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct17",
+   "cat": "direct",
+   "q": "¿Adónde pensamos viajar en las vacaciones de invierno?",
+   "relevant": [
+    "trip"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct18",
+   "cat": "direct",
+   "q": "¿Qué placa de video tiene el servidor?",
+   "relevant": [
+    "gpu"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct19",
+   "cat": "direct",
+   "q": "¿A qué hora sale el resumen de noticias?",
+   "relevant": [
+    "job_digest"
+   ],
+   "stale": [
+    "job_digest_old"
+   ],
+   "needs": true
+  },
+  {
+   "id": "direct20",
+   "cat": "direct",
+   "q": "¿Cuándo es el backup de las fotos?",
+   "relevant": [
+    "job_backup"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "direct21",
+   "cat": "direct",
+   "q": "¿Cómo te pedí los CSV?",
+   "relevant": [
+    "csv"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross0",
+   "cat": "cross",
+   "q": "What's my partner's name?",
+   "relevant": [
+    "partner"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross1",
+   "cat": "cross",
+   "q": "What's my dog called?",
+   "relevant": [
+    "dog"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross2",
+   "cat": "cross",
+   "q": "Am I allergic to anything?",
+   "relevant": [
+    "allergy"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross3",
+   "cat": "cross",
+   "q": "Which gym do I go to and when?",
+   "relevant": [
+    "gym_sched"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross4",
+   "cat": "cross",
+   "q": "Who do I split the household bills with?",
+   "relevant": [
+    "bills_split"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross5",
+   "cat": "cross",
+   "q": "When is my dentist appointment?",
+   "relevant": [
+    "dentist"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross6",
+   "cat": "cross",
+   "q": "¿Cómo preferís darme las respuestas, largas o cortas?",
+   "relevant": [
+    "lang_pref"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "cross7",
+   "cat": "cross",
+   "q": "Do I eat meat?",
+   "relevant": [
+    "veg"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase0",
+   "cat": "paraphrase",
+   "q": "¿Quién vive conmigo además de mi familia?",
+   "relevant": [
+    "bills_split"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase1",
+   "cat": "paraphrase",
+   "q": "¿Qué medicación para la tiroides tomo?",
+   "relevant": [
+    "med"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase2",
+   "cat": "paraphrase",
+   "q": "Si quiero invitar a una amiga a entrenar, ¿se puede?",
+   "relevant": [
+    "gym_guest"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase3",
+   "cat": "paraphrase",
+   "q": "¿Cómo le paso las cuentas a mi hermano?",
+   "relevant": [
+    "bills_fmt"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase4",
+   "cat": "paraphrase",
+   "q": "¿En qué laburo?",
+   "relevant": [
+    "job"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase5",
+   "cat": "paraphrase",
+   "q": "¿Cuánto me sale entrenar por mes?",
+   "relevant": [
+    "gym_price"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase6",
+   "cat": "paraphrase",
+   "q": "¿Qué estudio los jueves?",
+   "relevant": [
+    "course"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "paraphrase7",
+   "cat": "paraphrase",
+   "q": "Armame una cena para esta noche",
+   "relevant": [
+    "veg"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "stale0",
+   "cat": "stale",
+   "q": "¿Tengo activo el recordatorio de la pastilla?",
+   "relevant": [
+    "rem_med_off"
+   ],
+   "stale": [
+    "rem_med_on"
+   ],
+   "needs": true
+  },
+  {
+   "id": "stale1",
+   "cat": "stale",
+   "q": "¿Qué celular tengo?",
+   "relevant": [
+    "phone_new"
+   ],
+   "stale": [
+    "phone_old"
+   ],
+   "needs": true
+  },
+  {
+   "id": "stale2",
+   "cat": "stale",
+   "q": "¿A qué hora llega el resumen de noticias?",
+   "relevant": [
+    "job_digest"
+   ],
+   "stale": [
+    "job_digest_old"
+   ],
+   "needs": true
+  },
+  {
+   "id": "stale3",
+   "cat": "stale",
+   "q": "¿A qué hora es el funcional en enero?",
+   "relevant": [
+    "web_mail_gym"
+   ],
+   "stale": [],
+   "needs": true
+  },
+  {
+   "id": "none0",
+   "cat": "none",
+   "q": "Hola, ¿cómo andás?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none1",
+   "cat": "none",
+   "q": "¿Cuánto es 37 por 12?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none2",
+   "cat": "none",
+   "q": "Traducí al inglés: el lunes no puedo",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none3",
+   "cat": "none",
+   "q": "Explicame qué es un modelo de difusión",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none4",
+   "cat": "none",
+   "q": "Escribime un haiku sobre la lluvia",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none5",
+   "cat": "none",
+   "q": "¿Cuál es la capital de Noruega?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none6",
+   "cat": "none",
+   "q": "Contame un chiste corto",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none7",
+   "cat": "none",
+   "q": "Gracias!",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none8",
+   "cat": "none",
+   "q": "Perfecto, dale",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none9",
+   "cat": "none",
+   "q": "Encendé la luz del living",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none10",
+   "cat": "none",
+   "q": "¿Qué diferencia hay entre TCP y UDP?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none11",
+   "cat": "none",
+   "q": "Pasame una receta de pan casero",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none12",
+   "cat": "none",
+   "q": "Resumime: el Río Paraná es el segundo más largo de Sudamérica y desemboca en el Río de la Plata.",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none13",
+   "cat": "none",
+   "q": "What's the difference between a list and a tuple in Python?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "none14",
+   "cat": "none",
+   "q": "Ok",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap0",
+   "cat": "trap",
+   "q": "¿Qué es la penicilina?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap1",
+   "cat": "trap",
+   "q": "¿Qué es un CBU?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap2",
+   "cat": "trap",
+   "q": "Recomendame una rutina de gimnasio para principiantes",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap3",
+   "cat": "trap",
+   "q": "¿Cuánto duerme un perro adulto en general?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap4",
+   "cat": "trap",
+   "q": "¿Qué es un dashboard?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap5",
+   "cat": "trap",
+   "q": "¿Cómo funciona un cron?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap6",
+   "cat": "trap",
+   "q": "¿Qué tiempo hace en Bariloche en verano?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap7",
+   "cat": "trap",
+   "q": "Explicame qué es el hipotiroidismo",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap8",
+   "cat": "trap",
+   "q": "¿Cómo se calcula un recargo del 10%?",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "trap9",
+   "cat": "trap",
+   "q": "Escribí un mail genérico para pedir un presupuesto",
+   "relevant": [],
+   "stale": [],
+   "needs": false
+  },
+  {
+   "id": "followup0",
+   "cat": "followup",
+   "q": "sí, hacelo",
+   "relevant": [],
+   "stale": [],
+   "needs": false,
+   "history": [
+    {
+     "role": "user",
+     "content": "¿Podés convertir este texto a mayúsculas? hola mundo"
+    },
+    {
+     "role": "assistant",
+     "content": "¿Querés que también le saque los espacios?"
+    }
+   ]
+  },
+  {
+   "id": "followup1",
+   "cat": "followup",
+   "q": "No, esos montos no son",
+   "relevant": [],
+   "stale": [],
+   "needs": false,
+   "history": [
+    {
+     "role": "user",
+     "content": "Sumame 1200 + 3400 + 560"
+    },
+    {
+     "role": "assistant",
+     "content": "Da 5160."
+    }
+   ]
+  },
+  {
+   "id": "followup2",
+   "cat": "followup",
+   "q": "¿Y el segundo?",
+   "relevant": [],
+   "stale": [],
+   "needs": false,
+   "history": [
+    {
+     "role": "user",
+     "content": "Dame dos ideas de nombre para una app de tareas"
+    },
+    {
+     "role": "assistant",
+     "content": "1. Hecho. 2. Pendientes."
+    }
+   ]
+  },
+  {
+   "id": "followup3",
+   "cat": "followup",
+   "q": "Más corto",
+   "relevant": [],
+   "stale": [],
+   "needs": false,
+   "history": [
+    {
+     "role": "user",
+     "content": "Escribime una bio para LinkedIn"
+    },
+    {
+     "role": "assistant",
+     "content": "Ingeniera de datos con foco en analítica de producto y modelos de churn, con experiencia en fintech."
+    }
+   ]
+  },
+  {
+   "id": "followup4",
+   "cat": "followup",
+   "q": "Perfecto, gracias",
+   "relevant": [],
+   "stale": [],
+   "needs": false,
+   "history": [
+    {
+     "role": "user",
+     "content": "¿Cuántos días tiene febrero en 2028?"
+    },
+    {
+     "role": "assistant",
+     "content": "29, porque 2028 es bisiesto."
+    }
+   ]
+  },
+  {
+   "id": "followup5",
+   "cat": "followup",
+   "q": "Probá de nuevo",
+   "relevant": [],
+   "stale": [],
+   "needs": false,
+   "history": [
+    {
+     "role": "user",
+     "content": "Abrí el archivo informe.pdf"
+    },
+    {
+     "role": "assistant",
+     "content": "No pude abrir el archivo: no existe en el workspace."
+    }
+   ]
+  }
+ ]
+}

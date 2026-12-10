@@ -61,3 +61,38 @@ whose vectors score the 7.1 pool at 0.858 / 0.700 / 0.100 / 0.100.
 |---|---|---|---|---|
 | facts extracted (7.2), run 1 | 0.767 | 0.700 | 0.067 | 0.108 |
 | facts extracted (7.2), run 2 | 0.742 | 0.700 | 0.067 | 0.075 |
+
+# memory_lab — what recall hands the model, and what the model does with it
+
+`memory_eval` scores a top k against labels. `memory_lab` is for asking *why*
+(7.26, docs/memory-plan.md "Memory lab, 2026-12-10"):
+
+```bash
+QP=$'Instruct: Given a message someone sent to their personal assistant, retrieve stored facts about them that help answer it\nQuery: '
+
+# every ranked candidate, with its cosine, for each question
+./bin/memory_lab retrieve --fixture tests/memory_eval/lab_fixture.json \
+  --queries tests/memory_eval/lab_fixture.json --embed-url http://yoda:8081 \
+  --query-prefix "$QP" --depth 100 > retrieve.jsonl
+
+# the chat model's answers under several memory conditions, with funes's
+# prompt and the recall tool it has
+./bin/memory_lab answer --fixture … --queries … --embed-url … \
+  --llm-url http://yoda:8080 --prompt-file funes_prompt.txt \
+  --conditions none,top6,oracle,thr0.45_4 --date 2026-12-10 > answers.jsonl
+```
+
+Conditions: `none` (no memory section; the model may still call `recall`),
+`topK` (top k, no floor), `oracle` (only the question's `relevant`
+memories), `thrT_K` (top K at cosine ≥ T), and a `ctx` prefix on any of them
+(recall with the last exchange of the question's `history` too).
+
+`--db COPY.db` reads a copy of a real pool instead of a fixture (it copies it
+again to a temporary file; the original is never opened). Its vectors are the
+ones its own model made, so prefixes need `--fixture`: to try another embedder
+on a real pool, export its live memories as a fixture first.
+
+`lab_fixture.py` writes `lab_fixture.json`: an invented person in the shapes
+yoda's pool had on 2026-12-10, with questions in categories (`direct`,
+`cross`-language, `paraphrase`, `stale`, `none`, `trap`, `followup`) so a
+change can be read per kind of message rather than as one number.

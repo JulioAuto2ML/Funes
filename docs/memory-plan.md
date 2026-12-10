@@ -113,6 +113,82 @@ What changed from the proposal while building it:
   have your name" exchange first. That is defect 1 and 3 — exchanges stored
   as memories, nothing superseded — which is phases 4 and 5.
 
+## Memory lab, 2026-12-10 (7.26)
+
+Julio's report: recalled memories are often irrelevant to the chat, or confuse
+the model. `tests/memory_eval/memory_lab` (new) replays messages against a pool
+and prints every ranked candidate with its cosine, and puts questions to the
+chat model under different memory conditions. Measured on a scratch copy of
+yoda's live pool (79 `funes` memories, 108 real messages, 40 labelled
+questions) and on `lab_fixture.json` (new, synthetic, categorised).
+
+What it found:
+
+- **The embedding model is English-only.** nomic-embed-text-v1.5 on a mostly
+  Spanish pool: "¿cómo se llama mi esposa?" ranked "medicación llamada Relvar"
+  above the wife. Qwen3-Embedding-0.6B (CPU, ~1 GB RAM, ~30 ms a query):
+
+  | yoda's pool, k=6 | recall@6 | hit@1 |
+  |---|---|---|
+  | 7.25: nomic, source-weighted | 0.547 | 0.440 |
+  | nomic, cosine only | 0.773 | 0.560 |
+  | Qwen3-Embedding, cosine only | 0.973 | 0.920 |
+
+  Synthetic pool, hit@1 by kind: cross-language 0.25 → 0.88, direct 0.64 →
+  0.86, paraphrase 0.25 → 0.50. nomic's own prefixes did not help.
+- **Source weights inverted relevance.** At 1.3, long taught notes outranked
+  the memory that answered — the wife's name (tainted, 1.0) fell out of the
+  top 30. 0.55 → 0.77 by removing them alone.
+- **There was no floor.** The top k went into every prompt: one School of
+  Rock policy reached 61 of 108 real messages, "Perfecto!" included. With
+  nomic no cosine floor separates relevant from not (relevant median 0.67,
+  chit-chat up to 0.69); with Qwen3 0.45 keeps ~85% of what a question needs
+  and injects ~nothing into chit-chat (0.00 per message), follow-ups (0.17),
+  lexical traps (1.0).
+- **What the model does with it** (27B, funes's prompt and `recall` tool, 24
+  labelled questions): today's top 6 answered 17 right, no injection (recall
+  tool only) 15, only the right memories 24, Qwen3 + floor 0.47 (≤4) 24, with
+  about one memory shown. Every failure was a false "no lo tengo guardado,
+  ¿me lo decís?" — which invites the person to teach it again. Irrelevant
+  memories were mostly ignored but leaked into 2 of 15 general answers ("como
+  tomás clases en School of Rock, te recomiendo…").
+- **Stale state is not a retrieval problem.** The Relvar reminder is live
+  (notify_user fires at 20:00), but an August "the cron job was deleted"
+  memory made the answer "deleted" under every condition that showed it.
+  Every fact the 11-10 migration extracted is dated 2026-11-10, so dates
+  cannot order them either, and the prompt does not say what day it is.
+  Qwen3 ranks stale-first *more* often than nomic (synthetic 0.50 vs 0.25,
+  extract-mode eval 0.233 vs 0.167): it sees that both are about the same
+  thing. Fixed by structure, not by the embedder.
+- **Links** changed 21 of 648 top-6 slots on real traffic, none for the
+  better. **FTS fill** never fires under semantic recall (it only fills empty
+  slots). The `lang` column is written and never read.
+- The extractor wrote the person's Ford as a "Toyota Territory" (#580); the
+  proper-noun check passed it because "Toyota" occurs in another memory.
+- 59 of ~320 `recall` calls in one lab run arrived as XML-style text and were
+  rescued by `llm_client`. Works, but should not need rescuing.
+
+7.26 does the first three: Qwen3-Embedding with a query instruction
+(`FUNES_EMBED_QUERY_PREFIX`), cosine only (`source_weight` removed), a floor
+on what is injected (`FUNES_MEMORY_MIN_SCORE=0.45`, k 6 → 4; the `recall`
+tool is unaffected). A stored canary vector notices a changed embedding model
+and has the backfill re-embed the pool.
+
+The original fixture (`fixture.json`, 75% exchange logs — the pre-7.2 shape)
+gets *worse* hit@1 with Qwen3 and no weights (0.767 → 0.600): a stored
+"what's my name? — I don't know" is a very good semantic match for "what's my
+name?", and the weight used to hold it down. In extract mode, how yoda runs:
+
+| fixture.json, exchanges extracted (27B) | recall@4 | hit@1 | stale-first | contamination@4 |
+|---|---|---|---|---|
+| nomic, cosine only | 0.742 | 0.667 | 0.167 | 0.217 |
+| Qwen3-Embedding, cosine only | 0.775 | 0.733 | 0.233 | 0.133 |
+
+Next, in order: real dates (a migrated fact takes its turn's date) and today's
+date in the prompt; no system state as memory (jobs, reminders, the
+assistant's own actions — the cron table is the truth); remove links, FTS
+fill, `lang` and `FUNES_AUTO_MEMORY=log`; the `recall` calls written as text.
+
 ## The question
 
 The 5.0.1 review left one substantive question open: is a memory that is a

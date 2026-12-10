@@ -52,12 +52,10 @@ public:
         std::string text;
         std::string source;      // "user" | "auto" | "tool" | "consolidated"
         std::string created_at;  // UTC "YYYY-MM-DD HH:MM:SS"
-        // Ranking score when recalled semantically: cosine similarity times
-        // source_weight() (memory.cpp) — a deliberate "user"/"tool" fact or a
-        // "consolidated" one outranks an "auto" conversation-log entry at the
-        // same raw similarity, so a handful of near-duplicate auto memories
-        // can't crowd a single authoritative fact out of the top-k window.
-        // Not pure cosine similarity; that's why it can slightly exceed 1.0.
+        // Ranking score: the cosine similarity to the query when recalled
+        // semantically, and nothing else (7.26 — source weights inverted
+        // relevance, see recall_semantic). 1.0 for every keyword hit; lower
+        // for a memory reached through a link or a term match.
         double      score = 0.0;
         int64_t     recall_count = 0;  // times this memory has been recalled
         // Where it came from and whether the writing run had read third-party
@@ -92,6 +90,20 @@ public:
     MemoryStore& operator=(const MemoryStore&) = delete;
 
     // ── Long-term memory ──────────────────────────────────────────────────────
+
+    // What the embedding model expects in front of a question and of a stored
+    // text (FUNES_EMBED_QUERY_PREFIX / FUNES_EMBED_DOC_PREFIX). Qwen3-Embedding
+    // takes an instruction on the query and nothing on the document; nomic
+    // v1.5 takes "search_query: " / "search_document: ". Set before use.
+    void set_embedding_prefixes(std::string query, std::string document);
+
+    // Is the index made by the embedder in use? The store keeps the vector of
+    // a fixed text; when the embedder no longer reproduces it (another model,
+    // quantisation or document prefix) every stored vector is dropped and the
+    // backfill re-embeds the pool. Unchecked: the embedder could not be
+    // reached, nothing was decided — call again later.
+    enum class EmbedSync { Unchecked, Same, Rebuilt };
+    EmbedSync sync_embedding_model();
 
     // Store one memory. Duplicate (user_id, agent, text) triples are ignored
     // and the existing id is returned. Embedding failures are non-fatal
@@ -596,7 +608,9 @@ private:
     void migrate();
     void migrate_facts();   // memory_facts.cpp
     void ensure_vec_table(int dim);        // creates/recreates vec_memories
-    bool try_embed(const std::string& text, std::vector<float>& out);
+    // query=true adds the query prefix, otherwise the document one.
+    bool try_embed(const std::string& text, std::vector<float>& out, bool query = false);
+    std::string query_prefix_, doc_prefix_;
     void insert_vector(int64_t user_id, int64_t memory_id, const std::vector<float>& vec);
     void touch_recalled(const std::vector<Memory>& hits);  // recall bookkeeping
     int  prune_stale(const ConsolidationOptions& opt);      // consolidate() step 2
@@ -620,9 +634,4 @@ private:
     // Every user that owns at least one memory — consolidate() iterates it
     // when no single user was named.
     std::vector<int64_t> user_ids_with_memories();
-    // Ranking boost by Memory::source — see the .cpp for rationale. Static
-    // since it needs no instance state.
-    static double source_weight(const std::string& source);
-    // source_weight, capped at 1.0 for a tainted memory (memory_provenance.h).
-    static double weight_of(const std::string& source, bool tainted);
 };

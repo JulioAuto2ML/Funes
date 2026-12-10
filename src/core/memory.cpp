@@ -14,6 +14,8 @@
 // =============================================================================
 
 #include "memory.h"
+#include <cmath>
+#include <sstream>
 #include "sqlite3.h"
 #include "sqlite-vec.h"
 #include "lang_detect.h"
@@ -432,10 +434,15 @@ void MemoryStore::ensure_vec_table(int dim) {
 
 // ── embedding helpers ─────────────────────────────────────────────────────────
 
-bool MemoryStore::try_embed(const std::string& text, std::vector<float>& out) {
+void MemoryStore::set_embedding_prefixes(std::string query, std::string document) {
+    query_prefix_ = std::move(query);
+    doc_prefix_   = std::move(document);
+}
+
+bool MemoryStore::try_embed(const std::string& text, std::vector<float>& out, bool query) {
     if (!embedder_) return false;
     try {
-        out = embedder_->embed(text);
+        out = embedder_->embed((query ? query_prefix_ : doc_prefix_) + text);
         embedder_ok_ = true;
         return !out.empty();
     } catch (const std::exception& e) {
@@ -551,7 +558,7 @@ std::vector<MemoryStore::Memory> MemoryStore::recall(int64_t user_id,
     };
 
     std::vector<float> qvec;
-    if (try_embed(query, qvec)) {
+    if (try_embed(query, qvec, /*query=*/true)) {
         std::lock_guard<std::mutex> lock(mu_);
         if (dim_ == static_cast<int>(qvec.size())) {
             auto results = recall_semantic(user_id, agent, qvec, k);
@@ -1010,34 +1017,69 @@ MemoryStore::LinkBackfillReport MemoryStore::backfill_links(
     return report;
 }
 
-// A deliberate fact outranks a passive conversation log at the same raw
-// similarity — see the Memory::score doc comment. Multiplicative rather than
-// additive so it scales with how confident the raw similarity already is,
-// instead of being able to drag an unrelated memory into relevance on its own.
-double MemoryStore::source_weight(const std::string& source) {
-    // 1.15 measured too weak live: a genuinely on-topic "auto" log (the
-    // query itself *is* about names, so a past exchange about names scores
-    // high on raw similarity, not just from clutter) still buried "El
-    // usuario se llama Julio." outside a top-4 window. 1.3 was the smallest
-    // bump that cleared the observed gap, checked against real scores.
-    if (source == "tool" || source == "user") return 1.3;   // deliberately taught
-    if (source == "consolidated")              return 1.15;  // survived a merge review
-    // A fact the extraction pass took from what the person said (7.2). Below
-    // a deliberate `remember`: its quality is the extraction model's, and on
-    // tests/memory_eval an 8B model's paraphrases at 1.3 outranked the facts
-    // they paraphrased. Same standing as a merge — a model's reading of
-    // something the person said.
-    if (source == "extracted")                 return 1.15;
-    return 1.0;                                              // "auto" and anything else
+// The embedding model's vector of a fixed text, kept in meta: if the embedder
+// in use no longer reproduces it, the stored vectors came from another model
+// (or quantisation, or document prefix) and are meaningless for its queries.
+// Measured on yoda's pool: nomic → Qwen3-Embedding is 768 → 1024 dimensions,
+// but a same-dimension swap would have gone unnoticed before this.
+namespace {
+constexpr const char* kEmbedCanary =
+    "Funes embedding canary: the quick brown fox jumps over the lazy dog.";
+constexpr double kCanarySame = 0.999;
+
+std::string encode_vector(const std::vector<float>& v) {
+    std::ostringstream o;
+    o.precision(9);
+    for (size_t i = 0; i < v.size(); ++i) o << (i ? "," : "") << v[i];
+    return o.str();
 }
 
-// Provenance outranks source (memory_provenance.h): a "tool" memory written
-// after the run read a page is the page's claim, and gets no more weight than
-// a conversation log. Capped rather than set, so nothing tainted can ever
-// rank above what its source alone would earn.
-double MemoryStore::weight_of(const std::string& source, bool tainted) {
-    const double w = source_weight(source);
-    return tainted ? std::min(w, 1.0) : w;
+std::vector<float> decode_vector(const std::string& s) {
+    std::vector<float> v;
+    std::istringstream in(s);
+    std::string part;
+    while (std::getline(in, part, ',')) {
+        try { v.push_back(std::stof(part)); } catch (...) { return {}; }
+    }
+    return v;
+}
+
+double cosine(const std::vector<float>& a, const std::vector<float>& b) {
+    double dot = 0, na = 0, nb = 0;
+    for (size_t i = 0; i < a.size(); ++i) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+    return (na > 0 && nb > 0) ? dot / std::sqrt(na * nb) : 0.0;
+}
+} // namespace
+
+MemoryStore::EmbedSync MemoryStore::sync_embedding_model() {
+    std::vector<float> now;
+    if (!try_embed(kEmbedCanary, now)) return EmbedSync::Unchecked;   // outside the lock
+
+    std::lock_guard<std::mutex> lock(mu_);
+    std::vector<float> before;
+    {
+        Stmt s(db_, "SELECT value FROM meta WHERE key='embed_canary'");
+        if (s.step()) before = decode_vector(s.col_text(0));
+    }
+    // No canary yet (a database from before 7.26): its vectors can only be
+    // judged by their dimension. Same dimension is taken as same model —
+    // the upgrade itself changes nothing else.
+    const bool same = before.empty()
+        ? (dim_ == 0 || dim_ == static_cast<int>(now.size()))
+        : (before.size() == now.size() && cosine(before, now) >= kCanarySame);
+
+    if (!same) {
+        std::cerr << "[memory] the embedding model changed (" << dim_ << " → " << now.size()
+                  << " dimensions); dropping the vector index, the backfill re-embeds "
+                     "every memory (texts are untouched)\n";
+        exec_or_throw(db_, "DROP TABLE IF EXISTS vec_memories;");
+        exec_or_throw(db_, "DELETE FROM meta WHERE key='embed_dim';");
+        dim_ = 0;
+    }
+    Stmt w(db_, "INSERT OR REPLACE INTO meta(key, value) VALUES('embed_canary', ?)");
+    w.bind_text(1, encode_vector(now));
+    w.step();
+    return same ? EmbedSync::Same : EmbedSync::Rebuilt;
 }
 
 std::vector<MemoryStore::Memory> MemoryStore::recall_semantic(
@@ -1092,7 +1134,11 @@ std::vector<MemoryStore::Memory> MemoryStore::recall_semantic(
         m.user_id       = s.col_int64(7);
         m.origin        = s.col_text(8);
         m.tainted       = s.col_int64(9) != 0;
-        m.score         = similarity * weight_of(m.source, m.tainted);
+        // The similarity, unweighted (7.26). A 1.3 boost for taught
+        // memories put long, loosely related notes above the memory that
+        // answered: on yoda's pool recall@6 was 0.55 weighted, 0.77 not
+        // (tests/memory_eval/memory_lab). Taint is shown, not scored.
+        m.score         = similarity;
         out.push_back(std::move(m));
     }
 
@@ -1133,9 +1179,8 @@ std::vector<MemoryStore::Memory> MemoryStore::recall_keyword(
         // Keyword mode has no similarity to report, but a hit still needs a
         // score: link expansion inherits it (5.0), and a list of zeroes would
         // make every expanded memory rank equal to the memory it came from.
-        // source_weight alone, so the ordering within one source is the
-        // newest-first order this query already produced.
-        m.score        = weight_of(m.source, m.tainted);
+        // One for all, so the order is the newest-first this query produced.
+        m.score        = 1.0;
         out.push_back(std::move(m));
     }
     return out;

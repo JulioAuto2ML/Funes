@@ -307,6 +307,11 @@ int main(int argc, char** argv) {
     defaults.vision_url      = funes::env("FUNES_VISION_URL");
     defaults.memory_turns    = funes::env_int("FUNES_MEMORY_TURNS", 10);
     defaults.memory_recall_k = funes::env_int("FUNES_MEMORY_RECALL_K", 4);
+    try {
+        defaults.memory_min_score = std::stod(funes::env("FUNES_MEMORY_MIN_SCORE", "0"));
+    } catch (const std::exception&) {
+        std::cerr << "[funes] FUNES_MEMORY_MIN_SCORE is not a number; no floor\n";
+    }
     {
         // "1" was the pre-7.2 spelling of "on" and meant the exchange log;
         // it now means the default, extraction. Only "log" keeps the old rows.
@@ -419,6 +424,19 @@ int main(int argc, char** argv) {
 
     // ── core services ─────────────────────────────────────────────────────────
     MemoryStore memory(db_path, embedder.get());
+    {
+        // A prefix may need a newline (Qwen3-Embedding's "Instruct: …\nQuery: ")
+        // or a trailing space, and a config line keeps neither: written in
+        // double quotes, with \n for the newline.
+        auto prefix = [](const char* key) {
+            std::string v = funes::env(key);
+            if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
+            for (size_t at; (at = v.find("\\n")) != std::string::npos; ) v.replace(at, 2, "\n");
+            return v;
+        };
+        memory.set_embedding_prefixes(prefix("FUNES_EMBED_QUERY_PREFIX"),
+                                      prefix("FUNES_EMBED_DOC_PREFIX"));
+    }
     UserStore   users(db_path);
     // What the effects gate holds for the person to approve (effects.h).
     funes::ProposalStore proposals(db_path);
@@ -621,13 +639,26 @@ int main(int argc, char** argv) {
     // *after* Funes does — the ordinary case when both start at boot — gets
     // retried instead of waiting for a restart, and a real "all done" stops
     // the thread for good.
-    std::thread([&memory] {
+    std::thread([&memory, has_embedder = embedder != nullptr] {
+        if (!has_embedder) return;            // keyword-only: nothing to embed or check
         constexpr auto kPassGap    = std::chrono::seconds(2);
         constexpr auto kRetryGap   = std::chrono::minutes(5);
         constexpr int  kMaxRetries = 12;   // ~1h of a down endpoint, then give up
 
         size_t total = 0;
+        // First make sure the index belongs to the embedder in use (7.26): a
+        // new model drops it, and this same loop then re-embeds the pool.
+        bool synced = false;
         for (int retries = 0; ; ) {
+            if (!synced) {
+                if (memory.sync_embedding_model() == MemoryStore::EmbedSync::Unchecked) {
+                    if (++retries > kMaxRetries) break;   // no endpoint: keyword recall
+                    std::this_thread::sleep_for(kRetryGap);
+                    continue;
+                }
+                synced = true;
+                retries = 0;
+            }
             const size_t n = memory.backfill_embeddings();
             total += n;
             if (n > 0) {

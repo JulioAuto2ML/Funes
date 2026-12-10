@@ -357,10 +357,16 @@ shell. See `scriptlib/README.md`.
 `src/core/memory.cpp` (`MemoryStore`) — SQLite + vendored sqlite-vec, one
 file (`data/memory.db` by default). Semantic search when an embedding
 endpoint is configured, keyword fallback otherwise (and automatic vector
-backfill once one appears). `Memory::source` (`user`/`tool`/`auto`/
-`consolidated`) affects recall ranking, not just display —
-`MemoryStore::source_weight` boosts deliberately-taught facts over passive
-conversation log entries at equal cosine similarity. A background pass
+backfill once one appears). Since 7.26 recall ranks by cosine similarity
+alone — `Memory::source` (`user`/`tool`/`auto`/`consolidated`/`extracted`)
+and taint are shown, not scored: the old `source_weight` boost put long
+taught notes above the memory that answered (`tests/memory_eval/memory_lab`,
+recall@6 0.55 → 0.77 without it). Only memories at or above
+`FUNES_MEMORY_MIN_SCORE` are injected into a prompt (`memory_prompt.h`; the
+`recall` tool is not floored). The embedder is Qwen3-Embedding-0.6B with a
+query instruction (`FUNES_EMBED_QUERY_PREFIX`) — nomic was English-only — and
+a stored canary vector (`sync_embedding_model`) notices a changed model and
+drops the index for the backfill to refill. A background pass
 consolidates near-duplicates and prunes stale never-recalled `auto` memories
 (`FUNES_CONSOLIDATE*` env vars); explicit `user` memories are never pruned,
 and merging only ever happens within one account's pool.
@@ -390,7 +396,7 @@ As of 7.2 an exchange is not a memory. `FUNES_AUTO_MEMORY=extract` (default)
 queues it (`memory_extract_queue`, `memory_facts.cpp`) and a background thread
 in `main.cpp` runs `run_fact_extraction` (`fact_extraction.h`): one gated model
 call per exchange, answer checked against `fact_schema()`, each fact stored as
-source `extracted` (weight 1.15) carrying the run's taint; a fact within 0.85
+source `extracted` carrying the run's taint; a fact within 0.85
 cosine of a live memory is a restatement and is dropped. `log` keeps the old
 `User said …` rows. A fact's `replaces` (honoured only for an `extracted` or
 `auto` target — a taught fact is not the extractor's to retire), or a link

@@ -14,6 +14,7 @@
 //
 //   memory_eval [--fixture PATH] [--k N] [--embed-url URL] [--embed-model M]
 //               [--extract-llm URL] [--extract-model M] [--verbose] [--json]
+//               [--query-prefix S] [--doc-prefix S]
 //
 // With --extract-llm, exchanges are not stored as `User said …` logs: they
 // are queued and put through the fact extraction pass (fact_extraction.h)
@@ -66,6 +67,7 @@ struct Args {
     bool        as_json = false;
     std::string extract_url;
     std::string extract_model = "default";
+    std::string query_prefix, doc_prefix;   // as FUNES_EMBED_QUERY_PREFIX / _DOC_PREFIX
 };
 
 bool parse_args(int argc, char** argv, Args& a) {
@@ -81,6 +83,8 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (arg == "--no-embed")    a.embed_url.clear();
         else if (arg == "--extract-llm")   a.extract_url = next();
         else if (arg == "--extract-model") a.extract_model = next();
+        else if (arg == "--query-prefix") a.query_prefix = next();
+        else if (arg == "--doc-prefix")   a.doc_prefix = next();
         else if (arg == "--verbose")     a.verbose = true;
         else if (arg == "--json")        a.as_json = true;
         else { std::cerr << "memory_eval: unknown argument " << arg << "\n"; return false; }
@@ -130,6 +134,7 @@ int main(int argc, char** argv) {
 
     {
         MemoryStore memory(db.string(), embedder.get());
+        memory.set_embedding_prefixes(args.query_prefix, args.doc_prefix);
 
         for (const auto& m : fixture["memories"]) {
             const std::string key = m["key"];

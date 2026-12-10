@@ -50,6 +50,10 @@ struct AgentDefaults {
     std::string vision_url;             // if set, image-bearing turns use this endpoint
     int         memory_turns = 10;      // past turns loaded per run
     int         memory_recall_k = 4;    // memories injected per run
+    // Recalled memories below this cosine similarity are not injected
+    // (FUNES_MEMORY_MIN_SCORE, 7.26). 0 = inject the top k whatever they
+    // score, the pre-7.26 behaviour. Depends on the embedding model.
+    double      memory_min_score = 0.0;
     // What a person's exchange leaves in long-term memory (FUNES_AUTO_MEMORY).
     // Extract (7.2): queued, and a background pass stores the facts it
     // established (fact_extraction.h). Log: the pre-7.2 `User said … I

@@ -2,6 +2,10 @@ add_executable(test_memory test_memory.cpp)
 target_link_libraries(test_memory PRIVATE funes_core)
 add_test(NAME memory COMMAND test_memory)
 
+add_executable(test_memory_prompt test_memory_prompt.cpp)
+target_link_libraries(test_memory_prompt PRIVATE funes_core)
+add_test(NAME memory_prompt COMMAND test_memory_prompt)
+
 add_executable(test_tools test_tools.cpp)
 target_link_libraries(test_tools PRIVATE funes_core)
 add_test(NAME tools COMMAND test_tools)
@@ -229,6 +233,12 @@ add_test(NAME heal_eval_runs COMMAND heal_eval --dry-run)
 # copy of a memory.db. A tool for reading, not a test — see the file header.
 add_executable(memory_probe memory_eval/memory_probe.cpp)
 target_link_libraries(memory_probe PRIVATE funes_core)
+
+# What recall hands the model and what the model does with it: every ranked
+# candidate with its raw cosine, and answers under different memory
+# conditions. A bench for reading, not a test — see the file header.
+add_executable(memory_lab memory_eval/memory_lab.cpp)
+target_link_libraries(memory_lab PRIVATE funes_core)
 
 # Needs a delegated cgroup, which only systemd can hand out to an
 # unprivileged process: run inside a transient scope with Delegate=yes where

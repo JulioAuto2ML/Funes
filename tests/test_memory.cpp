@@ -127,30 +127,112 @@ int test_semantic() {
     return 0;
 }
 
-// A "tool" (deliberately taught) memory should outrank an "auto" (passive
-// conversation log) one at equal raw cosine similarity — the NOOA-inspired
-// gap this closes: a handful of auto-logged near-duplicates crowding a
-// single authoritative fact out of a small top-k window. FakeEmbedder is a
-// bag-of-letters histogram, so two texts using the same words in a
-// different order embed identically — a reliable way to force an exact
-// similarity tie without relying on real embedding-model behavior.
-int test_source_weighted_ranking() {
+// 7.26: the score is the cosine similarity and nothing else. Until 7.x a
+// "tool"/"user" memory was multiplied by 1.3, which on yoda's pool pushed
+// relevant memories out of the window in favour of long, loosely related
+// taught notes (tests/memory_eval/memory_lab: recall@6 0.55 weighted, 0.77
+// unweighted). A memory closer to the question ranks first, whatever its
+// source. FakeEmbedder is a bag-of-letters histogram: same letters in a
+// different order embed identically, which gives an exact tie on demand.
+int test_similarity_alone_ranks() {
     FakeEmbedder emb;
-    MemoryStore store(temp_db("srcweight"), &emb);
+    MemoryStore store(temp_db("simrank"), &emb);
 
-    int64_t id_auto = store.remember(U1, "funes", "the cat sat on the mat", "auto");
-    int64_t id_tool = store.remember(U1, "funes", "mat the cat on sat the", "tool");
+    const int64_t id_auto = store.remember(U1, "funes", "the cat sat on the mat", "auto");
+    const int64_t id_tool = store.remember(U1, "funes", "zebras run in the zoo", "tool");
 
     auto r = store.recall(U1, "funes", "the cat sat on the mat", 2);
     CHECK(r.size() == 2);
-    CHECK(r[0].id == id_tool);       // tool's weight breaks an exact raw tie
-    CHECK(r[1].id == id_auto);
-    CHECK(r[0].score > r[1].score);
+    CHECK(r[0].id == id_auto);            // closer wins, though it is a log
+    CHECK(r[1].id == id_tool);
+    CHECK(r[0].score <= 1.0 + 1e-6);      // a cosine, not a weighted product
 
-    // Raw similarities are equal by construction (same letters, different
-    // word order — see the comment above), so the score gap is exactly the
-    // ratio between MemoryStore::source_weight("tool") and ("auto"): 1.3.
-    CHECK(std::abs(r[0].score / r[1].score - 1.3) < 1e-6);
+    // An exact tie stays a tie: no source moves a score.
+    MemoryStore tie(temp_db("simtie"), &emb);
+    tie.remember(U1, "funes", "the cat sat on the mat", "auto");
+    tie.remember(U1, "funes", "mat the cat on sat the", "user");
+    auto t = tie.recall(U1, "funes", "the cat sat on the mat", 2);
+    CHECK(t.size() == 2);
+    CHECK(std::abs(t[0].score - t[1].score) < 1e-6);
+    return 0;
+}
+
+// Embedding models trained for retrieval (nomic, Qwen3-Embedding, e5) expect
+// the question and the stored text to be marked differently. The store adds
+// the configured prefix: the query one to what recall searches with, the
+// document one to everything it stores a vector for.
+class RecordingEmbedder : public FakeEmbedder {
+public:
+    std::vector<std::string> seen;
+    std::vector<float> embed(const std::string& text) override {
+        seen.push_back(text);
+        return FakeEmbedder::embed(text);
+    }
+};
+
+int test_embedding_prefixes() {
+    RecordingEmbedder emb;
+    MemoryStore store(temp_db("prefixes"), &emb);
+    store.set_embedding_prefixes("Query: ", "");
+    store.remember(U1, "funes", "the cat sat on the mat", "user");
+    CHECK(std::find(emb.seen.begin(), emb.seen.end(), "the cat sat on the mat") != emb.seen.end());
+    emb.seen.clear();
+    store.recall(U1, "funes", "where is the cat", 2);
+    CHECK(std::find(emb.seen.begin(), emb.seen.end(), "Query: where is the cat") != emb.seen.end());
+
+    MemoryStore both(temp_db("prefixes2"), &emb);
+    both.set_embedding_prefixes("search_query: ", "search_document: ");
+    emb.seen.clear();
+    both.remember(U1, "funes", "a dog in the park", "user");
+    CHECK(std::find(emb.seen.begin(), emb.seen.end(), "search_document: a dog in the park") != emb.seen.end());
+    return 0;
+}
+
+// A different embedding model makes every stored vector meaningless, even at
+// the same dimension. The store keeps the vector of a fixed text (a canary);
+// when the embedder no longer reproduces it, the index is dropped and the
+// backfill re-embeds every memory. Before 7.26 only a change of *dimension*
+// was noticed, and only at the first write — recall ran on keyword until then.
+class PermutedEmbedder : public FakeEmbedder {
+public:
+    std::vector<float> embed(const std::string& text) override {
+        auto v = FakeEmbedder::embed(text);
+        std::rotate(v.begin(), v.begin() + 7, v.end());   // same dimension, other space
+        return v;
+    }
+};
+
+int test_embedder_change_rebuilds_index() {
+    const std::string db = temp_db("canary");
+    FakeEmbedder a;
+    {
+        MemoryStore store(db, &a);
+        CHECK(store.sync_embedding_model() == MemoryStore::EmbedSync::Same);   // first sight: recorded
+        store.remember(U1, "funes", "the cat sat on the mat", "user");
+        store.remember(U1, "funes", "zebras run in the zoo", "user");
+        store.remember(U1, "funes", "a dog in the park", "user");
+    }
+    {
+        MemoryStore same(db, &a);
+        CHECK(same.sync_embedding_model() == MemoryStore::EmbedSync::Same);    // same model: keep the index
+        CHECK(same.count_missing_vectors() == 0);
+    }
+    PermutedEmbedder b;
+    {
+        MemoryStore changed(db, &b);
+        CHECK(changed.sync_embedding_model() == MemoryStore::EmbedSync::Rebuilt);
+        CHECK(changed.count_missing_vectors() == 3);
+        CHECK(changed.backfill_embeddings() == 3);
+        auto r = changed.recall(U1, "funes", "zebras in a zoo", 1);
+        CHECK(r.size() == 1 && r[0].text == "zebras run in the zoo");
+        CHECK(changed.sync_embedding_model() == MemoryStore::EmbedSync::Same); // stable afterwards
+    }
+    // An embedder that is down decides nothing.
+    FakeEmbedder down; down.fail = true;
+    {
+        MemoryStore store(db, &down);
+        CHECK(store.sync_embedding_model() == MemoryStore::EmbedSync::Unchecked);
+    }
     return 0;
 }
 
@@ -571,7 +653,9 @@ int main() {
     int rc = 0;
     rc |= test_keyword_only();
     rc |= test_semantic();
-    rc |= test_source_weighted_ranking();
+    rc |= test_similarity_alone_ranks();
+    rc |= test_embedding_prefixes();
+    rc |= test_embedder_change_rebuilds_index();
     rc |= test_turns();
     rc |= test_turn_origins();
     rc |= test_list_sessions();

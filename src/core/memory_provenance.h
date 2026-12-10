@@ -15,8 +15,9 @@
 //            result, an email, another agent's answer) before this write
 //
 // A tainted memory is shown as an attribution ("per <origin>: …",
-// MemoryStore::Memory::presented), ranked at weight 1.0 whatever its source
-// (MemoryStore::weight_of), and is never the anchor of a link expansion.
+// MemoryStore::Memory::presented) and is never the anchor of a link
+// expansion. Until 7.26 it was also capped at weight 1.0; since then no
+// source moves a score at all.
 
 #pragma once
 #include "json.hpp"

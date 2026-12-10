@@ -143,9 +143,10 @@ int test_remember_after_a_fetch_is_attributed() {
     return 0;
 }
 
-// Keyword recall scores by weight alone, which isolates the weighting: equal
-// matches, and the tainted one must not outrank the clean one.
-int test_tainted_memory_ranks_like_a_log() {
+// 7.26: taint no longer moves a score (no source does — see
+// test_memory.cpp, test_similarity_alone_ranks). What it still does is say
+// whose claim the memory is, every time it is shown, and anchor no link.
+int test_tainted_memory_scores_like_any_other() {
     const fs::path db = fresh_db("rank");
     {
         MemoryStore store(db.string(), nullptr);
@@ -154,10 +155,9 @@ int test_tainted_memory_ranks_like_a_log() {
         store.remember(1, "funes", "zebra facts from Julio", "tool");
         const auto hits = store.recall(1, "funes", "zebra", 4, false);
         CHECK(hits.size() == 2);
-        CHECK(!hits[0].tainted);
-        CHECK(hits[1].tainted);
-        CHECK(hits[0].score > 1.0);    // a taught fact keeps its 1.3
-        CHECK(hits[1].score == 1.0);   // a page's claim weighs what a log does
+        CHECK(hits[0].score == hits[1].score);
+        for (const auto& h : hits)
+            if (h.tainted) CHECK(h.presented().rfind("per url:blog.example: ", 0) == 0);
     }
     fs::remove(db);
     return 0;
@@ -239,7 +239,7 @@ int main() {
     int rc = 0;
     rc |= test_which_tools_taint();
     rc |= test_remember_after_a_fetch_is_attributed();
-    rc |= test_tainted_memory_ranks_like_a_log();
+    rc |= test_tainted_memory_scores_like_any_other();
     rc |= test_tainted_memory_anchors_no_expansion();
     rc |= test_agent_loop_tracks_what_it_read();
     if (rc == 0) std::cout << "test_memory_provenance: all tests passed\n";
