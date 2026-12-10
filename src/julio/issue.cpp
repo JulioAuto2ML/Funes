@@ -609,9 +609,18 @@ std::string build_issue(const nlohmann::json& pool,
         // pool id and once by result_id — is still caught as a duplicate.
         const auto [taken, is_new] = used.emplace(effective_id, n);
         if (!is_new) {
-            errors.push_back(where + "that candidate is already item " +
+            // A repeat is dropped, like a post no page supports, not a reason
+            // to refuse the issue: the model naming one page twice (or tagging
+            // a second post with the first one's id) cannot be told anything
+            // it can act on that the drop has not already done. On 2026-12-10
+            // seven items, one ungroundable and one a repeat, left exactly the
+            // floor of five — and the issue was refused for the repeat; the
+            // model sent the same call ten times. The floor still bounds it.
+            const std::string reason = where + "that candidate is already item " +
                    std::to_string(taken->second) +
-                   " — every item must be a different story");
+                   " — every item must be a different story; dropped";
+            std::cerr << "[publish_issue] dropped " << reason << "\n";
+            drops.push_back(reason);
             continue;
         }
 

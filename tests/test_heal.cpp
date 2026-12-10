@@ -208,6 +208,13 @@ int test_shipped_policy(const char* path) {
     if (!err.empty()) std::cerr << path << ": " << err << "\n";
     CHECK(err.empty());
     CHECK(match(p, "probe_services:bridge-funes") && match(p, "jobs:3"));
+    // The newsletters are retried by themselves; any other job only proposes.
+    for (const char* key : {"jobs:2", "jobs:3"}) {
+        const Rule* r = match(p, key);
+        CHECK(r && r->level == Level::Act && r->tool == "run_job_now");
+        CHECK(r->args["id"] == std::string(key).substr(5));
+    }
+    CHECK(match(p, "jobs:5")->level == Level::Propose);
     return 0;
 }
 

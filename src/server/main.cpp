@@ -957,17 +957,33 @@ int main(int argc, char** argv) {
                 return {false, "proposal #" + std::to_string(id) + " could not be approved"};
             const auto p = proposals.get(admin->id, id);
             const AgentConfig cfg = api.find_agent(r.agent);
-            ToolResult res;
-            if (!p || cfg.name.empty()) res = {"the agent '" + r.agent + "' does not exist", true};
-            else {
+            if (!p || cfg.name.empty()) {
+                const std::string why = "the agent '" + r.agent + "' does not exist";
+                proposals.finish(admin->id, id, false, why);
+                return {false, why};
+            }
+            auto run = [&proposals, &tools, &memory, &defaults, cfg, admin = *admin, id,
+                        prop = *p]() -> ToolResult {
+                ToolResult res;
                 try {
                     FunesAgent agent(cfg, tools, memory, defaults);
-                    res = agent.execute_proposal(*p, funes::Permissions::parse(admin->permissions, true));
+                    res = agent.execute_proposal(prop, funes::Permissions::parse(admin.permissions, true));
                 } catch (const std::exception& e) {
                     res = {e.what(), true};
                 }
+                proposals.finish(admin.id, id, !res.error, res.text);
+                return res;
+            };
+            // run_job_now blocks until the job is done — half an hour for a
+            // newsletter — and this runs on the probe thread, which is also what
+            // notices an outage and sends the notices. The job runs on a thread
+            // of its own and its outcome is recorded on the proposal and in the
+            // job's own last_status, which the jobs probe reads.
+            if (r.tool == "run_job_now") {
+                std::thread([run] { run(); }).detach();
+                return {true, "running in the background"};
             }
-            proposals.finish(admin->id, id, !res.error, res.text);
+            const ToolResult res = run();
             return {!res.error, res.text};
         };
         auto load_policy = [heal_path]() {

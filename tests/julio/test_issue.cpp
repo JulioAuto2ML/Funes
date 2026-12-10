@@ -308,9 +308,11 @@ int test_build_issue_catches_a_pool_id_and_result_id_duplicate() {
     Selection b = good_selection();
     b.candidate_id = 514;                    // same candidate, other number
     json out;
-    const std::string why = build_issue(pool_with_one_candidate(), {a, b}, out);
-    CHECK(why.find("already item 1") != std::string::npos);
-    CHECK(out.is_null());
+    std::vector<std::string> dropped;
+    const std::string why = build_issue(pool_with_one_candidate(), {a, b}, out, 1, &dropped);
+    CHECK(why.empty());
+    CHECK(out["items"].size() == 1);         // the story runs once
+    CHECK(dropped.size() == 1 && dropped[0].find("already item 1") != std::string::npos);
     return 0;
 }
 
@@ -412,10 +414,31 @@ int test_build_issue_refuses_to_trim_an_article() {
     return 0;
 }
 
-int test_build_issue_rejects_a_repeated_id() {
+// 2026-12-10: the ES curator named one page twice. Seven items, one of them
+// ungroundable and one a repeat, left five — the publication's floor — and the
+// issue was refused anyway because of the repeat; the model resubmitted the
+// same call ten times. A repeat is dropped, like an ungroundable post, and the
+// floor decides whether what is left is an issue.
+int test_build_issue_drops_a_repeated_id() {
     json out;
+    std::vector<std::string> dropped;
     const std::string why = build_issue(pool_with_one_candidate(),
-                                        {good_selection(), good_selection()}, out);
+                                        {good_selection(), good_selection()}, out, 1, &dropped);
+    CHECK(why.empty());
+    CHECK(out["items"].size() == 1);
+    CHECK(out["items"][0]["n"] == 1);
+    CHECK(dropped.size() == 1 && dropped[0].find("already item 1") != std::string::npos);
+    return 0;
+}
+
+int test_build_issue_a_repeat_cannot_fill_the_floor() {
+    json out;
+    // Two items, one a repeat, and the publication needs two: refused, with
+    // the repeat named among the reasons.
+    const std::string why = build_issue(pool_with_one_candidate(),
+                                        {good_selection(), good_selection()}, out, 2);
+    CHECK(out.is_null());
+    CHECK(why.find("only 1 item(s)") != std::string::npos);
     CHECK(why.find("already item 1") != std::string::npos);
     return 0;
 }
@@ -615,19 +638,22 @@ int test_build_issue_rejects_when_too_few_survive() {
 }
 
 int test_build_issue_still_rejects_contract_violations() {
-    // A duplicate id, an empty post, an over-long post: these are the model
-    // getting the contract wrong, and it can fix them. They must still reject
-    // the whole issue rather than being quietly dropped — otherwise a model
-    // that submits ten malformed items gets a one-item newsletter.
+    // An empty post or an over-long one: the model getting the contract wrong,
+    // and it can fix them. They still reject the whole issue rather than being
+    // quietly dropped — otherwise a model that submits ten malformed items gets
+    // a one-item newsletter. (A repeated id used to be on this list; it is a
+    // drop since 7.25.4, because the floor already bounds what a drop can cost.)
     json out;
     std::vector<std::string> dropped;
-    Selection dup = good_selection();          // same id as item 1
+    Selection empty = good_selection();
+    empty.candidate_id = 7;
+    empty.text = "";
     const std::string why = build_issue(pool_with_two_candidates(),
-                                        {good_selection(), dup},
+                                        {good_selection(), empty},
                                         out, /*min_items=*/1, &dropped);
     CHECK(!why.empty());
     CHECK(out.is_null());
-    CHECK(why.find("every item must be a different story") != std::string::npos);
+    CHECK(why.find("the post text is empty") != std::string::npos);
     CHECK(dropped.empty());
     return 0;
 }
@@ -639,12 +665,14 @@ int test_build_issue_still_rejects_contract_violations() {
 // been told about the rest and resubmitted until the loop detector fired.
 int test_contract_rejection_also_names_the_drops() {
     json out;
-    Selection dup = good_selection();          // same id as item 1
+    Selection blank = good_selection();
+    blank.candidate_id = 7;
+    blank.text = "";
     const std::string why = build_issue(pool_with_two_candidates(),
-                                        {good_selection(), ungroundable_on_id7(), dup},
+                                        {good_selection(), ungroundable_on_id7(), blank},
                                         out, /*min_items=*/1);
     CHECK(out.is_null());
-    CHECK(why.find("every item must be a different story") != std::string::npos);
+    CHECK(why.find("the post text is empty") != std::string::npos);
     CHECK(why.find("does not appear to be about this page") != std::string::npos);
     CHECK(why.find("item 2") != std::string::npos);
     return 0;
@@ -871,7 +899,8 @@ int main() {
     rc |= test_build_issue_suggests_a_shorter_post();
     rc |= test_build_issue_trims_on_the_second_attempt();
     rc |= test_build_issue_refuses_to_trim_an_article();
-    rc |= test_build_issue_rejects_a_repeated_id();
+    rc |= test_build_issue_drops_a_repeated_id();
+    rc |= test_build_issue_a_repeat_cannot_fill_the_floor();
     rc |= test_build_issue_rejects_bad_post_text();
     rc |= test_build_issue_rejects_ungrounded_post();
     rc |= test_build_issue_substitutes_a_candidate_that_actually_matches();

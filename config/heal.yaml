@@ -48,6 +48,30 @@ rules:
     undo: none
     explain: "Si después de reiniciarlo sigue caído, puede haberse deslogueado: hay que volver a escanear el QR (journalctl --user -u whatsapp-bridge)."
 
+  # The newsletters (#2 English, #3 Spanish) run once more by themselves when a
+  # run fails. They fail by variance — 2026-12-10 the curator named one page
+  # twice and could not say why it was refused — and a second run, with fresh
+  # sampling, usually goes through. Safe to repeat: publish_issue never mails
+  # an issue that was already sent. One automatic retry per incident; if that
+  # fails too the incident stays open and the notice says so. Job ids are in
+  # `funes cron-schedule` / list_jobs; edit these if they change.
+  - when: "jobs:2"
+    level: act
+    action: volver a correr el newsletter (EN) en segundo plano
+    agent: operator
+    tool: run_job_now
+    args: {id: "2"}
+    undo: none
+    explain: "Si el reintento también falla, mirá el motivo en list_jobs y en `journalctl --user -u funes`."
+  - when: "jobs:3"
+    level: act
+    action: volver a correr el newsletter (ES) en segundo plano
+    agent: operator
+    tool: run_job_now
+    args: {id: "3"}
+    undo: none
+    explain: "Si el reintento también falla, mirá el motivo en list_jobs y en `journalctl --user -u funes`."
+
   - when: "jobs:*"
     level: propose
     action: volver a correr el job
