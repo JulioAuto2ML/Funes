@@ -58,9 +58,26 @@ def bridge_check(name: str, label: str, url: str):
     # A bridge serves only /api/*: a 404 on / is a bridge that is up.
     if not ok and detail.startswith("HTTP "):
         ok = True
-    return {"name": name, "ok": ok, "severity": "warning",
-            "summary": f"{label} at {base} " + ("answers" if ok else "does not answer"),
-            "evidence": "" if ok else f"GET {base}/ → {detail}"}
+    if not ok:
+        return {"name": name, "ok": False, "severity": "warning",
+                "summary": f"{label} at {base} does not answer",
+                "evidence": f"GET {base}/ → {detail}"}
+    # Answering is only the process being up. Since 7.25.6 the bridge reports
+    # whether it is connected to WhatsApp; a build without /api/status 404s
+    # and is judged by answering alone.
+    try:
+        with urllib.request.urlopen(base + "/api/status", timeout=TIMEOUT) as r:
+            st = json.loads(r.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, OSError, ValueError):
+        st = None
+    if isinstance(st, dict) and not st.get("connected", True):
+        return {"name": name, "ok": False, "severity": "warning",
+                "summary": f"{label} at {base} answers but is not connected to WhatsApp",
+                "evidence": f"GET {base}/api/status → {json.dumps(st)}; sends fail with "
+                            "'Not connected to WhatsApp' (e.g. 'Client outdated (405)': "
+                            "rebuild the bridge with a newer whatsmeow)"}
+    return {"name": name, "ok": True, "severity": "warning",
+            "summary": f"{label} at {base} answers", "evidence": ""}
 
 
 def disk_check(path: str):

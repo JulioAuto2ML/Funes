@@ -194,6 +194,45 @@ class Services(unittest.TestCase):
         self.assertFalse(c["ok"])
         self.assertEqual(c["severity"], "critical")
 
+    def _bridge(self, status_body):
+        """A bridge on a free port; status_body None = no /api/status (old build)."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/status" and status_body is not None:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(status_body).encode())
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_a_bridge_that_answers_but_is_not_connected(self):
+        # 2026-12-07: both bridges answered on their ports for three days while
+        # WhatsApp refused the client (405) and every send failed.
+        url = self._bridge({"connected": False, "logged_in": True})
+        c = probe_services.collect({"FUNES_BRIDGE_URL": url})[0]
+        self.assertFalse(c["ok"])
+        self.assertIn("not connected", c["summary"])
+
+    def test_a_connected_bridge_is_ok(self):
+        url = self._bridge({"connected": True, "logged_in": True})
+        self.assertTrue(probe_services.collect({"FUNES_BRIDGE_URL": url})[0]["ok"])
+
+    def test_a_bridge_without_status_is_judged_by_answering(self):
+        url = self._bridge(None)
+        self.assertTrue(probe_services.collect({"FUNES_BRIDGE_URL": url})[0]["ok"])
+
     def test_disk(self):
         with tempfile.TemporaryDirectory() as d:
             c = probe_services.collect({"DATA_DIR": d})[0]

@@ -701,6 +701,18 @@ func extractDirectPathFromURL(url string) string {
 
 // Start a REST API server to expose the WhatsApp client functionality
 func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int) {
+	// Is the bridge actually talking to WhatsApp? The port answering says only
+	// that the process is up: from 2026-12-07 both bridges answered on their
+	// ports for three days while WhatsApp refused the connection ("Client
+	// outdated (405)") and every send failed. probe_services reads this.
+	http.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]bool{
+			"connected": client.IsConnected(),
+			"logged_in": client.IsLoggedIn(),
+		})
+	})
+
 	// Handler for sending messages
 	http.HandleFunc("/api/send", func(w http.ResponseWriter, r *http.Request) {
 		// Only allow POST requests
