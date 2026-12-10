@@ -161,6 +161,38 @@ class Swap(unittest.TestCase):
         self.assertEqual(ev[0], "ctl stop qwen27b")
         self.assertEqual(ev[-1], "ctl start qwen27b")
 
+    def test_a_model_hung_in_shutdown_is_killed(self):
+        # 2026-12-05 and 2026-12-10: `stop` sends SIGTERM and llama-server sat in
+        # "cleaning up before exit" for minutes holding 15 GB of VRAM; the run
+        # gave up on the images and no illustration was made. After a while the
+        # model's own process is killed.
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            pids = e.dir / "pids"
+            pids.mkdir()
+            hung = subprocess.Popen(["python3", "-c",
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)",
+                "--port", "8080", "--host", "x"])
+            pidfile = pids / "llama_qwen27b.pid"
+            pidfile.write_text(f"{hung.pid}\n")
+            e.ctl = e._script("ctl_hung.sh", f'''
+                echo "ctl $*" >> {e.log}
+                if [ "$1" = stop ]; then kill -TERM {hung.pid}; rm -f {pidfile}; fi
+                ''')
+            e.vram = e._script("vram_hung.sh",
+                f'if kill -0 {hung.pid} 2>/dev/null && ! grep -q "^State:.Z" /proc/{hung.pid}/status; '
+                f'then echo 15000; else echo 100; fi\n')   # a killed child is a zombie until reaped
+            try:
+                p, ev = e.run(LLAMA_PID_DIR=str(pids), VRAM_WAIT_S="8", KILL_AFTER_S="1")
+                alive = hung.poll() is None
+            finally:
+                hung.kill(); hung.wait()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(alive)
+        self.assertIn("killing", p.stdout)
+        self.assertIn("comfy-up", ev)
+        self.assertEqual(ev[-1], "ctl start qwen27b")
+
     def test_the_model_comes_back_when_generation_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             p, ev = Env(tmp, generate_rc=7).run()

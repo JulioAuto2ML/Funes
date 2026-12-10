@@ -32,6 +32,8 @@
 #   COMFY_DIR / COMFY_PYTHON / COMFY_PORT / COMFY_ARGS
 #   VRAM_WAIT_S / RESTORE_VRAM_WAIT_S   how long to wait for the GPU to empty before
 #                      rendering / before giving the model back (default 120 / 300)
+#   KILL_AFTER_S       seconds after `stop` before a model still holding the GPU is
+#                      killed with SIGKILL (default 30)
 #   RESTORE_ATTEMPTS   times the model is started before giving up (default 3)
 #   WAIT_SENT_S        how long to wait for the run record (default 3600)
 #   GENERATE_TIMEOUT_S hard ceiling on rendering (default 2400)
@@ -87,6 +89,7 @@ BACKFILL_CMD="${BACKFILL_CMD:-python3 $SCRIPT_DIR/generate_images.py $DAY --dir 
 VRAM_USED_MB_CMD="${VRAM_USED_MB_CMD:-}"
 VRAM_FREE_BELOW_MB="${VRAM_FREE_BELOW_MB:-2000}"
 VRAM_WAIT_S="${VRAM_WAIT_S:-120}"
+KILL_AFTER_S="${KILL_AFTER_S:-30}"
 RESTORE_VRAM_WAIT_S="${RESTORE_VRAM_WAIT_S:-300}"
 RESTORE_ATTEMPTS="${RESTORE_ATTEMPTS:-3}"
 COMFY_WAIT_S="${COMFY_WAIT_S:-180}"
@@ -172,10 +175,25 @@ model_died() {
     ! kill -0 "$pid" 2>/dev/null
 }
 
+# `stop` sends SIGTERM and llama-server can sit in "cleaning up before exit" for
+# minutes with the whole GPU still held (2026-12-05, 2026-12-10: the images were
+# given up on both times). It was told to stop; after KILL_AFTER_S the process
+# is killed, if it is still the model's (the pid was read before `stop` removed
+# its pid file, and the command line is checked against reuse of the number).
+MODEL_PID=""
+model_process_alive() {
+    [ -n "$MODEL_PID" ] && kill -0 "$MODEL_PID" 2>/dev/null &&
+        tr '\0' ' ' < "/proc/$MODEL_PID/cmdline" 2>/dev/null | grep -q -- "--port $LLM_PORT "
+}
+
 wait_for_vram() {
     local limit=$1 waited=0
     while [ "$(vram_used_mb)" -ge "$VRAM_FREE_BELOW_MB" ]; do
         [ "$waited" -ge "$limit" ] && return 1
+        if [ "$waited" -ge "$KILL_AFTER_S" ] && model_process_alive; then
+            log "$LLM_MODEL (pid $MODEL_PID) still holds the GPU ${waited}s after stop — killing it"
+            kill -KILL "$MODEL_PID" 2>/dev/null
+        fi
         sleep 1; waited=$(( waited + 1 ))
     done
 }
@@ -211,18 +229,15 @@ restore() {
 trap restore EXIT
 trap 'exit 130' INT TERM
 
+MODEL_PID="$(cat "$LLAMA_PID_DIR/llama_$LLM_MODEL.pid" 2>/dev/null || true)"
 log "stopping $LLM_MODEL"
 "$LLAMA_CTL" stop "$LLM_MODEL" 9>&-
 
 # `stop` only sends the kill; the memory is free when the driver says so.
-waited=0
-while [ "$(vram_used_mb)" -ge "$VRAM_FREE_BELOW_MB" ]; do
-    if [ "$waited" -ge "$VRAM_WAIT_S" ]; then
-        log "VRAM still in use after ${VRAM_WAIT_S}s ($(vram_used_mb) MB) — giving up"
-        exit 4
-    fi
-    sleep 1; waited=$(( waited + 1 ))
-done
+wait_for_vram "$VRAM_WAIT_S" || {
+    log "VRAM still in use after ${VRAM_WAIT_S}s ($(vram_used_mb) MB) — giving up"
+    exit 4
+}
 log "VRAM free ($(vram_used_mb) MB used)"
 
 log "starting ComfyUI on :$COMFY_PORT"
