@@ -75,6 +75,10 @@ system_prompt: |
 
         id        the candidate's number from the pool. This is how the link
                   gets into the issue — you do not supply URLs.
+        title     that same candidate's title, copied exactly from the pool.
+                  It is a check on the number: numbers get mixed up, titles
+                  copied from the list do not. If they name different
+                  candidates, the title is the one used.
         emoji     one emoji to open the post.
         text      the post itself, comfortably under 280 characters — aim for
                   240 or fewer — written for X and LinkedIn: what happened,
@@ -99,6 +103,11 @@ system_prompt: |
       rejected — replace it with a different candidate (a different story,
       since the old story's links are dead), write a new post for it, and
       resubmit the full list with all `select.count` items.
+
+      A post no page supports, or a second post about a page another item
+      already uses, is dropped — the issue still goes out if enough items are
+      left. The reply lists every drop and names the page the id belongs to, so
+      you can see whether you wrote about one story under another's number.
 
       Every violation is reported in one rejection, not one at a time — fix
       every flagged item before calling `publish_issue` again, not just the

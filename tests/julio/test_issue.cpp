@@ -590,6 +590,62 @@ static Selection ungroundable_on_id7() {
     return s;
 }
 
+// A title copied from the pool is a second, independent way of naming a
+// candidate. A model that mixes up two numbers copies the title right (it is
+// the text in front of it): when they disagree, the title wins.
+static json pool_with_two_pages_on_one_topic() {
+    json p = pool_with_one_candidate();
+    p["candidates"].push_back({
+        {"id", 5},
+        {"result_id", 515},
+        {"title", "Claude breached three firms in a test, Anthropic confirms"},
+        {"url", "https://example.test/second-outlet"},
+        {"source", "example.test"},
+        {"published", "2026-07-31"},
+        {"text", kPage}                      // the same story, another outlet
+    });
+    return p;
+}
+
+int test_build_issue_the_title_wins_over_a_wrong_id() {
+    Selection s = good_selection();          // declares id 4 ...
+    s.title = "Claude breached three firms in a test, Anthropic confirms";   // ... names id 5
+    json out;
+    CHECK(build_issue(pool_with_two_pages_on_one_topic(), {s}, out).empty());
+    CHECK(out["items"][0]["candidate_id"] == 5);
+    CHECK(out["items"][0]["url"] == "https://example.test/second-outlet");
+    return 0;
+}
+
+int test_build_issue_a_matching_or_unknown_title_changes_nothing() {
+    json out;
+    Selection s = good_selection();
+    s.title = "Anthropic admits Claude hacked three firms | Reuters";
+    CHECK(build_issue(pool_with_two_pages_on_one_topic(), {s}, out).empty());
+    CHECK(out["items"][0]["candidate_id"] == 4);
+    s.title = "A title that is in no candidate";
+    CHECK(build_issue(pool_with_two_pages_on_one_topic(), {s}, out).empty());
+    CHECK(out["items"][0]["candidate_id"] == 4);          // the id still stands
+    s.title = "Anthropic";                                  // too short to name anything
+    CHECK(build_issue(pool_with_two_pages_on_one_topic(), {s}, out).empty());
+    CHECK(out["items"][0]["candidate_id"] == 4);
+    return 0;
+}
+
+// A drop says which page the id named, so the model can see it picked the
+// wrong number instead of rewriting a post that was fine.
+int test_a_drop_names_the_page_it_was_checked_against() {
+    json out;
+    std::vector<std::string> dropped;
+    const std::string why = build_issue(pool_with_two_candidates(),
+                                        {good_selection(), ungroundable_on_id7()},
+                                        out, 1, &dropped);
+    CHECK(why.empty());
+    CHECK(dropped.size() == 1);
+    CHECK(dropped[0].find("OpenAI cuts enterprise API pricing") != std::string::npos);
+    return 0;
+}
+
 int test_build_issue_drops_an_ungroundable_item_and_keeps_the_rest() {
     json out;
     std::vector<std::string> dropped;
@@ -909,6 +965,9 @@ int main() {
     rc |= test_build_issue_reports_only_bad_items();
     rc |= test_build_issue_reports_all_violations();
     rc |= test_build_issue_rejects_an_empty_selection();
+    rc |= test_build_issue_the_title_wins_over_a_wrong_id();
+    rc |= test_build_issue_a_matching_or_unknown_title_changes_nothing();
+    rc |= test_a_drop_names_the_page_it_was_checked_against();
     rc |= test_build_issue_drops_an_ungroundable_item_and_keeps_the_rest();
     rc |= test_build_issue_renumbers_after_a_drop();
     rc |= test_build_issue_rejects_when_too_few_survive();

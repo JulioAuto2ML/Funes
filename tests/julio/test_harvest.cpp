@@ -137,11 +137,27 @@ int test_resolve_queries_no_queries_anywhere_is_an_error() {
     return 0;
 }
 
-int test_resolve_queries_caps_at_six() {
+// The queries a model supplies are capped at six. The ones a publication
+// configures are its own settings: ai-pulse-es lists nine, and the old cap
+// silently dropped the last three (startups, open source, robotics) every day.
+int test_resolve_queries_caps_a_models_own_at_six() {
+    std::vector<std::string> out;
+    resolve_queries(nlohmann::json{{"queries", nlohmann::json::array(
+                        {"1", "2", "3", "4", "5", "6", "7", "8"})}},
+                    {"a"}, "ai-pulse", out);
+    CHECK(out.size() == 6);
+    return 0;
+}
+
+int test_resolve_queries_keeps_the_configured_ones() {
     std::vector<std::string> out;
     resolve_queries(nlohmann::json::object(),
-                    {"1", "2", "3", "4", "5", "6", "7", "8"}, "ai-pulse", out);
-    CHECK(out.size() == 6);
+                    {"1", "2", "3", "4", "5", "6", "7", "8", "9"}, "ai-pulse-es", out);
+    CHECK(out.size() == 9);
+    std::vector<std::string> many;
+    for (int i = 0; i < 20; ++i) many.push_back(std::to_string(i));
+    resolve_queries(nlohmann::json::object(), many, "ai-pulse-es", out);
+    CHECK(out.size() == 12);                      // still bounded
     return 0;
 }
 
@@ -569,6 +585,33 @@ int test_search_all_uses_the_first_backend_that_answers() {
     return 0;
 }
 
+// ai-pulse-es: a Spanish query over twenty-one allowlisted domains came back with
+// a hit or two from Tavily, and the nine-query harvest averaged ten hits. Asking
+// both backends and keeping everything is what a thin pool needs.
+int test_search_all_can_merge_every_backend() {
+    std::vector<std::string> asked;
+    std::vector<funes::tavily::Hit> hits;
+    std::vector<std::string> errors;
+    search_all(queries({"q"}), {fake("tavily", "", &asked), fake("parallel", "", &asked)},
+               hits, errors, /*merge=*/true);
+    CHECK((asked == std::vector<std::string>{"tavily:q", "parallel:q"}));
+    CHECK(hits.size() == 2);
+    CHECK(errors.empty());
+    return 0;
+}
+
+int test_search_all_merge_survives_one_backend_failing() {
+    std::vector<funes::tavily::Hit> hits;
+    std::vector<std::string> errors;
+    search_all(queries({"q"}), {fake("tavily", "connection error"), fake("parallel", "")},
+               hits, errors, true);
+    CHECK(hits.size() == 1);
+    CHECK(errors.empty());                         // one answered: not a failed query
+    search_all(queries({"q"}), {fake("tavily", "a"), fake("parallel", "b")}, hits, errors, true);
+    CHECK(errors.size() == 1);                     // none answered
+    return 0;
+}
+
 int test_search_all_names_every_backend_when_all_fail() {
     std::vector<funes::tavily::Hit> hits;
     std::vector<std::string> errors;
@@ -602,7 +645,8 @@ int main() {
     rc |= test_resolve_queries_empty_array_falls_back_to_config();
     rc |= test_resolve_queries_own_queries_win();
     rc |= test_resolve_queries_no_queries_anywhere_is_an_error();
-    rc |= test_resolve_queries_caps_at_six();
+    rc |= test_resolve_queries_caps_a_models_own_at_six();
+    rc |= test_resolve_queries_keeps_the_configured_ones();
     rc |= test_resolve_queries_rejects_the_wrong_type();
     rc |= test_iso_date();
     rc |= test_days_between();
@@ -625,6 +669,8 @@ int main() {
     rc |= test_recently_published();
     rc |= test_search_all_falls_back_per_query();
     rc |= test_search_all_uses_the_first_backend_that_answers();
+    rc |= test_search_all_can_merge_every_backend();
+    rc |= test_search_all_merge_survives_one_backend_failing();
     rc |= test_search_all_names_every_backend_when_all_fail();
     rc |= test_harvest_backends_tavily_first_then_parallel();
     if (rc == 0) std::cout << "test_harvest: all tests passed\n";

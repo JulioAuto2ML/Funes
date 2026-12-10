@@ -1202,6 +1202,16 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
                                                        : funes::repeat_action(sig_calls);
             const bool duplicate = repeat != funes::RepeatAction::Run;
 
+            // Seven identical calls: the three refusals after the withdrawal
+            // did not stop it. Ending the run is the honest outcome, and a
+            // run that fails fast can be tried again (heal.yaml does that for
+            // the newsletters) where one that idles to max_steps cannot.
+            if (!refused && repeat == funes::RepeatAction::Stop) {
+                std::cerr << "[agent:" << cfg_.name << "] stalled: " << tc.name
+                          << " issued " << sig_calls << " times with the same arguments\n";
+                return finish(funes::loop_failure(tc.name, sig_calls));
+            }
+
             if (!refused && !duplicate) {
                 // This used to say so with "Done." and the last tool result
                 // pasted in, a claim of success the detector firing disproves.

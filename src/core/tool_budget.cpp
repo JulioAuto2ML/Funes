@@ -39,6 +39,7 @@ int effective_limit(const ToolLimits& limits, const std::string& tool,
 RepeatAction repeat_action(int identical_calls) {
     if (identical_calls <= 2) return RepeatAction::Run;
     if (identical_calls == 3) return RepeatAction::Refuse;
+    if (identical_calls >= 7) return RepeatAction::Stop;
     return RepeatAction::RefuseAndWithdraw;
 }
 

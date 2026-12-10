@@ -546,6 +546,33 @@ std::string shorten_post(const std::string& text, size_t max_chars) {
     return trim(cut) + "…";
 }
 
+// The one pool candidate whose title a selection's `title` names: equal after
+// normalisation, or one contains the other (a model may drop the " | Reuters"
+// suffix). Containment needs 20+ characters so a short word names nothing, and
+// two candidates matching is no match.
+static std::string page_title(const nlohmann::json& c) {
+    std::string t = funes::json_string(c, "title");
+    if (utf8_length(t) > 70) { funes::truncate_utf8_safe(t, 70); t += "…"; }
+    return t;
+}
+
+static const nlohmann::json* candidate_for_title(const nlohmann::json& pool,
+                                                 const std::string& title) {
+    const std::string want = normalize_for_match(title);
+    if (want.size() < 20) return nullptr;
+    const nlohmann::json* found = nullptr;
+    for (const auto& c : pool["candidates"]) {
+        const std::string have = normalize_for_match(funes::json_string(c, "title"));
+        if (have.empty()) continue;
+        const bool hit = have == want ||
+            (have.find(want) != std::string::npos) || (want.find(have) != std::string::npos);
+        if (!hit) continue;
+        if (found) return nullptr;
+        found = &c;
+    }
+    return found;
+}
+
 std::string build_issue(const nlohmann::json& pool,
                         const std::vector<Selection>& selection,
                         nlohmann::json& out,
@@ -598,6 +625,20 @@ std::string build_issue(const nlohmann::json& pool,
                 }
             }
         }
+        // The title, when given and unambiguous, outranks the number.
+        if (!sel.title.empty()) {
+            if (const auto* named = candidate_for_title(pool, sel.title)) {
+                if (named != candidate) {
+                    std::cerr << "[publish_issue] item " << n << ": id " << sel.candidate_id
+                              << (candidate ? " is \"" + funes::json_string(*candidate, "title") + "\""
+                                            : std::string(" is not in the pool"))
+                              << " but the title names id " << named->value("id", 0)
+                              << "; using the title's\n";
+                    candidate = named;
+                    effective_id = named->value("id", 0);
+                }
+            }
+        }
         if (!candidate) {
             errors.push_back(where + "there is no candidate with that id in today's pool "
                            "(pool ids run 1 to " +
@@ -616,7 +657,8 @@ std::string build_issue(const nlohmann::json& pool,
             // seven items, one ungroundable and one a repeat, left exactly the
             // floor of five — and the issue was refused for the repeat; the
             // model sent the same call ten times. The floor still bounds it.
-            const std::string reason = where + "that candidate is already item " +
+            const std::string reason = where + "that candidate (\"" + page_title(*candidate) +
+                   "\") is already item " +
                    std::to_string(taken->second) +
                    " — every item must be a different story; dropped";
             std::cerr << "[publish_issue] dropped " << reason << "\n";
@@ -697,7 +739,8 @@ std::string build_issue(const nlohmann::json& pool,
                 // impossible — which is exactly what it used to do, and why
                 // it resubmitted identical arguments until the loop detector
                 // fired. Drop the item instead and keep the issue.
-                const std::string reason = where + problem;
+                const std::string reason = where + problem + " [the page for id " +
+                    std::to_string(effective_id) + " is \"" + page_title(*candidate) + "\"]";
                 std::cerr << "[publish_issue] dropped " << reason << "\n";
                 drops.push_back(reason);
                 used.erase(effective_id);
@@ -915,6 +958,7 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
         if (!item.contains("id") || !item["id"].is_number_integer())
             return {"Every item needs an integer 'id' from the candidate pool.", true};
         sel.candidate_id = item["id"].get<int>();
+        sel.title        = funes::json_string(item, "title");
         sel.emoji        = funes::json_string(item, "emoji");
         sel.text         = funes::json_string(item, "text");
         sel.image_prompt = funes::json_string(item, "image_prompt");
@@ -1102,6 +1146,11 @@ void register_publish_issue_tool(ToolRegistry& reg,
                         {"properties", {
                             {"id", {{"type", "integer"},
                                     {"description", "Candidate id from the pool"}}},
+                            {"title", {{"type", "string"},
+                                       {"description", "The candidate's title, copied exactly "
+                                                       "from the pool. A check on the id: if "
+                                                       "they name different candidates, the "
+                                                       "title is used."}}},
                             {"emoji", {{"type", "string"},
                                        {"description", "One emoji to open the post with"}}},
                             {"text", {{"type", "string"},

@@ -66,6 +66,9 @@ struct Publication {
     // publication needs it: Tavily has no language filter, and an open Spanish
     // query comes back full of local TV, crypto wires and press releases.
     std::vector<std::string> include_domains;
+    // Ask every search backend for every query and keep all the hits, instead
+    // of the first backend that answers. For a pool one backend leaves thin.
+    bool merge_backends = false;
 
     // selection:
     int count          = 10;

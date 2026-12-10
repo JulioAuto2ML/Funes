@@ -57,9 +57,20 @@ int test_a_bare_config_keeps_every_default() {
     CHECK(pub.min_count == 8);
     CHECK(pub.max_per_story == 2);
     CHECK(pub.queries.empty());                 // the one thing with no default
+    CHECK(!pub.merge_backends);
     CHECK(pub.artifacts.empty());
     CHECK(pub.channels.empty());
 
+    fs::remove_all(dir);
+    return 0;
+}
+
+int test_merge_backends_is_read() {
+    const fs::path dir = scratch();
+    write_config(dir, "wide", "id: wide\nsources:\n  merge_backends: true\n");
+    Publication pub;
+    CHECK(Publication::load(dir.string(), "wide", pub).empty());
+    CHECK(pub.merge_backends);
     fs::remove_all(dir);
     return 0;
 }
@@ -275,6 +286,7 @@ int test_a_missing_voice_file_is_not_an_error() {
 int main() {
     int rc = 0;
     rc |= test_a_bare_config_keeps_every_default();
+    rc |= test_merge_backends_is_read();
     rc |= test_missing_and_malformed_configs();
     rc |= test_a_config_that_cannot_be_satisfied_is_refused();
     rc |= test_the_shipped_ai_pulse_config_loads();

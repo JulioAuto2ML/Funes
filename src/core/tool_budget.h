@@ -86,7 +86,11 @@ int effective_limit(const ToolLimits& limits, const std::string& tool,
 // note above). This used to kill the run at the third: on 2026-10-26 funes
 // searched its memory for a schedule the user had just given it, sent the
 // same recall three times, and returned FAILED to a plain question.
-enum class RepeatAction { Run, Refuse, RefuseAndWithdraw };
+// The seventh is a stall, not a retry: three refusals after the withdrawal and
+// the model is still issuing it. On 2026-12-10 the curator sent one publish_issue
+// call ten times, ninety seconds apiece, and the run only ended when the budget
+// did — twenty minutes in which a retry could already have started.
+enum class RepeatAction { Run, Refuse, RefuseAndWithdraw, Stop };
 RepeatAction repeat_action(int identical_calls);
 
 // The refusal for a repeated call. `earlier` is how many identical calls

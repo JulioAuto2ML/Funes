@@ -180,10 +180,13 @@ std::vector<search::Backend> harvest_backends();
 
 // Runs every query, each answered by the first backend that succeeds
 // (search::run). Hits are appended in query order; a query no backend could
-// answer adds "<query>: <every backend's error>" to `errors`.
+// answer adds "<query>: <every backend's error>" to `errors`. With `merge`
+// every backend answers every query and all their hits are kept — for a
+// publication whose pool is thin from one backend alone (`merge_backends`).
 void search_all(const std::vector<tavily::Query>& queries,
                 const std::vector<search::Backend>& backends,
-                std::vector<tavily::Hit>& hits, std::vector<std::string>& errors);
+                std::vector<tavily::Hit>& hits, std::vector<std::string>& errors,
+                bool merge = false);
 
 } // namespace funes::harvest
 

@@ -274,7 +274,13 @@ std::string resolve_queries(const nlohmann::json& args,
     if (queries.empty())
         return "No queries: publication '" + publication + "' has none configured, "
                "so pass 'queries' as an array of strings.";
-    if (queries.size() > 6) queries.resize(6);   // six queries is ~60 hits; the pool is 25
+    // A model's own queries are capped at six (about 60 hits; the pool is 25).
+    // A publication's configured ones are its own settings — ai-pulse-es lists
+    // nine and the cap used to drop the last three every day — bounded only
+    // against a typo'd file.
+    const bool model_supplied = args.contains("queries") && !args["queries"].empty();
+    const size_t cap = model_supplied ? 6 : 12;
+    if (queries.size() > cap) queries.resize(cap);
 
     out = std::move(queries);
     return {};
@@ -623,7 +629,7 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
     }
     std::vector<tavily::Hit> hits;
     std::vector<std::string> query_errors;
-    search_all(searches, harvest_backends(), hits, query_errors);
+    search_all(searches, harvest_backends(), hits, query_errors, pub.merge_backends);
     for (const auto& e : query_errors)
         std::cerr << "[harvest] search failed: " << e.substr(0, 300) << "\n";
     if (hits.empty()) {
@@ -753,11 +759,36 @@ std::vector<search::Backend> harvest_backends() {
 
 void search_all(const std::vector<tavily::Query>& queries,
                 const std::vector<search::Backend>& backends,
-                std::vector<tavily::Hit>& hits, std::vector<std::string>& errors) {
+                std::vector<tavily::Hit>& hits, std::vector<std::string>& errors,
+                bool merge) {
     for (const auto& q : queries) {
-        int used = -1;
-        const std::string err = search::run(backends, q, hits, used);
-        if (!err.empty()) errors.push_back(q.query + ": " + err);
+        const size_t before = hits.size();
+        if (!merge) {
+            int used = -1;
+            const std::string err = search::run(backends, q, hits, used);
+            if (!err.empty()) errors.push_back(q.query + ": " + err);
+        } else {
+            // Every backend answers every query and what they return is kept
+            // (duplicate urls are dropped downstream). A query fails only when
+            // none of them answered.
+            std::string errs;
+            bool any = false;
+            for (const auto& b : backends) {
+                std::vector<tavily::Hit> got;
+                const std::string err = b.fn(q, got);
+                if (err.empty()) {
+                    any = true;
+                    std::cerr << "[harvest]   '" << q.query << "' via " << b.name << ": "
+                              << got.size() << " hit(s)\n";
+                    for (auto& h : got) hits.push_back(std::move(h));
+                } else {
+                    errs += (errs.empty() ? "" : "; ") + b.name + ": " + err;
+                }
+            }
+            if (!any) errors.push_back(q.query + ": " + errs);
+        }
+        if (!merge) std::cerr << "[harvest]   '" << q.query << "': "
+                              << hits.size() - before << " hit(s)\n";
     }
 }
 

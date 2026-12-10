@@ -66,6 +66,10 @@ sources:
   # `week` for the same reason as ai-pulse: an issue every other day has to
   # reach back past the day without one. max_age_days bounds it.
   time_range: week
+  # Tavily over twenty-one allowlisted domains returned a hit or two per query
+  # (a nine-query harvest averaged ten hits, and the old six-query cap dropped
+  # three of the nine); ask Parallel as well and keep both.
+  merge_backends: true
   per_query: 16
   max_candidates: 40
   # Same reasoning as ai-pulse: a slow-news day needs the reach, and the

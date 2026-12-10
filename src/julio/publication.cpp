@@ -91,6 +91,7 @@ std::string Publication::load(const std::string& dir, const std::string& id,
             int_or(sources["dedup_against_last_issues"], pub.dedup_against_last_issues);
         pub.exclude_domains = string_list(sources["exclude_domains"]);
         pub.include_domains = string_list(sources["include_domains"]);
+        if (const auto m = sources["merge_backends"]) pub.merge_backends = m.as<bool>(false);
     }
 
     if (const auto selection = root["selection"]) {

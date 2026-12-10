@@ -77,6 +77,11 @@ struct Selection {
     // reject an item: the illustration is garnish for the LinkedIn post, so a
     // missing or unusable prompt just means that post goes out without one.
     std::string image_prompt;
+    // The candidate's title as the pool printed it. Optional: a second, copied
+    // way of naming the candidate. When it names a different one than `id`
+    // does, the title wins — a model that mixes up two numbers still copies
+    // the text in front of it right (2026-12-10).
+    std::string title;
 };
 
 // A subject for an image model, not an essay. Over this it is dropped (and

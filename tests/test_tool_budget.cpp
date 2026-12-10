@@ -81,7 +81,9 @@ int main() {
     CHECK(funes::repeat_action(2) == funes::RepeatAction::Run);
     CHECK(funes::repeat_action(3) == funes::RepeatAction::Refuse);
     CHECK(funes::repeat_action(4) == funes::RepeatAction::RefuseAndWithdraw);
-    CHECK(funes::repeat_action(9) == funes::RepeatAction::RefuseAndWithdraw);
+    CHECK(funes::repeat_action(6) == funes::RepeatAction::RefuseAndWithdraw);
+    CHECK(funes::repeat_action(7) == funes::RepeatAction::Stop);   // a stall
+    CHECK(funes::repeat_action(9) == funes::RepeatAction::Stop);
 
     const std::string rep = funes::repeat_message("recall", 2);
     CHECK(mentions(rep, "recall"));
