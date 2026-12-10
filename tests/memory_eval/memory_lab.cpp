@@ -31,6 +31,7 @@
 #include "memory.h"
 #include "memory_prompt.h"
 #include "memory_provenance.h"
+#include "tool_budget.h"
 #include "sqlite3.h"
 #include <algorithm>
 #include <cstdlib>
@@ -246,7 +247,12 @@ int main(int argc, char** argv) {
                             if (c.floor < 0 || raw_similarity(m) >= c.floor) shown.push_back(m);
                     }
                     std::string sys = persona;
-                    if (!a.date.empty()) sys += "\n\nToday is " + a.date + ".";
+                    if (!a.date.empty()) {
+                        std::tm day{};
+                        strptime(a.date.c_str(), "%Y-%m-%d", &day);
+                        std::mktime(&day);   // fills in the weekday
+                        sys += funes::today_section(day);
+                    }
                     sys += funes::memory_prompt_section(funes::memory_list_text(shown));
 
                     std::vector<ChatMessage> msgs;
@@ -279,7 +285,21 @@ int main(int argc, char** argv) {
                     json calls = json::array();
                     try {
                         for (int round = 0; round < 4; ++round) {
-                            const auto resp = llm.complete(msgs, round < 3 ? tools : json::array());
+                            // The last round is the agent loop's last step:
+                            // tools withheld with tool_choice "none" and the
+                            // same notice, so a call written as text there is
+                            // discarded as in production, not rescued. Until
+                            // 7.27 this round just sent no tools, and its
+                            // rescued text calls (59 of ~320) looked like a
+                            // production fault that production does not have.
+                            const bool last = round == 3;
+                            llm.set_tool_choice(last ? "none" : "auto");
+                            std::vector<ChatMessage> sent = msgs;
+                            if (last) {
+                                ChatMessage n; n.role = "user"; n.content = funes::withheld_notice();
+                                sent.push_back(n);
+                            }
+                            const auto resp = llm.complete(sent, tools);
                             if (resp.tool_calls.empty()) { row["answer"] = resp.content; break; }
                             ChatMessage asst; asst.role = "assistant"; asst.content = resp.content;
                             asst.tool_calls = json::array();

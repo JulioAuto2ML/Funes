@@ -635,6 +635,12 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
         if (!summary.empty()) {
             sys += "\n\n## Summary of earlier conversation\n" + summary;
         }
+        {
+            const std::time_t now = std::time(nullptr);
+            std::tm local{};
+            localtime_r(&now, &local);
+            sys += funes::today_section(local);
+        }
         // Framed as records, never instructions: see memory_prompt.h.
         sys += funes::memory_prompt_section(memory_block);
         if (!sys.empty()) {
@@ -712,20 +718,13 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
                                                      : "session:" + session;
             prov.tainted = ctx.provenance->tainted();
             try {
-                if (defaults_.auto_memory == AutoMemory::Extract) {
-                    // Queued, not judged here: nothing on the chat path waits
-                    // for a model call that only memory needs. Wider than the
-                    // 300-byte log halves — the extractor needs the context —
-                    // but attachments are still names, not documents.
-                    memory_.enqueue_exchange(
-                        user_id, cfg_.memory_scope, session,
-                        funes::shorten_on_sentence(funes::without_attachments(user_message), 2000),
-                        funes::shorten_on_sentence(final_text, 2000), prov);
-                } else {
-                    memory_.remember(user_id, cfg_.memory_scope,
-                                     funes::auto_memory_text(user_message, final_text),
-                                     "auto", prov);
-                }
+                // Queued, not judged here: nothing on the chat path waits for
+                // a model call that only memory needs. Attachments are names,
+                // not documents.
+                memory_.enqueue_exchange(
+                    user_id, cfg_.memory_scope, session,
+                    funes::shorten_on_sentence(funes::without_attachments(user_message), 2000),
+                    funes::shorten_on_sentence(final_text, 2000), prov);
             } catch (const std::exception& e) {
                 std::cerr << "[agent:" << cfg_.name << "] auto-memory failed: "
                           << e.what() << "\n";

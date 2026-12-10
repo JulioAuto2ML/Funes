@@ -6,9 +6,10 @@
 // differently, never reinforced each other — ask about one and the other stays
 // invisible, however obviously related a human would find them.
 //
-// 5.0 adds two ways for a memory to be reached that don't depend on wording:
-// an explicit link to a memory that *was* matched, and an FTS5 term match.
-// Both are additive, and the assertions below are mostly about what they must
+// 5.0 added a way for a memory to be reached that doesn't depend on wording:
+// an explicit link to a memory that *was* matched. (The FTS5 term match that
+// came with it, and the model that judged which memories to link, went in
+// 7.27; the host collector's links remain.) It is additive, and the assertions below are mostly about what they must
 // NOT do — because the risk in widening recall is not that it fails, it is
 // that it quietly returns worse results than the flat search it replaced, and
 // nobody can tell.
@@ -16,7 +17,7 @@
 // The three properties that matter:
 //   * a link cannot cross accounts, in either direction;
 //   * an expanded hit cannot outrank the hit it was expanded from;
-//   * with no links and no term matches, recall returns exactly what it
+//   * with no links, recall returns exactly what it
 //     returned before.
 
 #include "memory.h"
@@ -208,33 +209,6 @@ int test_an_expanded_hit_cannot_outrank_its_anchor() {
     return 0;
 }
 
-int test_term_matches_fill_slots_without_displacing() {
-    FakeEmbedder embedder;
-    MemoryStore store(temp_db("fts"), &embedder);
-
-    // A term match the vector search is bad at: the word is rare and the
-    // surrounding letters drown it out.
-    const int64_t exact = store.remember(1, "funes", "the quetzalcoatlus wingspan estimate", "user");
-    for (int i = 0; i < 6; ++i)
-        store.remember(1, "funes", "aeiou filler number " + std::to_string(i), "auto");
-
-    auto hits = store.recall(1, "funes", "quetzalcoatlus", 5);
-    CHECK(has_id(hits, exact));
-
-    // Never across accounts: FTS5 has no user partition of its own, so the
-    // join has to carry the predicate — this is the assertion that catches it
-    // if it is ever dropped.
-    store.remember(2, "funes", "quetzalcoatlus is user two's word", "user");
-    auto mine = store.recall(1, "funes", "quetzalcoatlus", 5);
-    for (const auto& m : mine) CHECK(m.user_id == 1);
-
-    // And the agent filter still applies.
-    store.remember(1, "other-agent", "quetzalcoatlus in another agent", "user");
-    auto scoped = store.recall(1, "funes", "quetzalcoatlus", 5);
-    for (const auto& m : scoped) CHECK(m.agent == "funes");
-    return 0;
-}
-
 int test_recall_is_unchanged_when_there_is_nothing_to_add() {
     FakeEmbedder embedder;
     MemoryStore store(temp_db("regress"), &embedder);
@@ -286,101 +260,14 @@ int test_keyword_only_mode_still_works() {
     return 0;
 }
 
-int test_the_backfill_asks_once_and_only_about_plausible_pairs() {
-    FakeEmbedder embedder;
-    MemoryStore store(temp_db("backfill"), &embedder);
-
-    store.remember(1, "funes", "the roof leaks when it rains", "user");
-    store.remember(1, "funes", "the roof leaks after rain", "user");     // near-duplicate
-    store.remember(1, "funes", "roofers quoted eight hundred", "user");  // related
-    store.remember(1, "funes", "zqx wjvk pmbg", "user");                 // unrelated
-
-    std::vector<std::pair<std::string, std::string>> asked;
-    auto judge = [&](const std::string& a, const std::string& b) {
-        asked.push_back({a, b});
-        return "related";
-    };
-
-    // The band is set from the fixture's own measured similarities rather than
-    // from the defaults: what is being asserted is that the band excludes the
-    // near-duplicate and the stranger, not that 0.55/0.92 happen to fall
-    // between them for this toy embedder.
-    const double dup_sim     = cosine(embedder, "the roof leaks when it rains",
-                                                "the roof leaks after rain");
-    const double related_sim = cosine(embedder, "the roof leaks when it rains",
-                                                "roofers quoted eight hundred");
-    const double far_sim     = cosine(embedder, "the roof leaks when it rains",
-                                                "zqx wjvk pmbg");
-    CHECK(far_sim < related_sim && related_sim < dup_sim);   // the fixture is sane
-
-    MemoryStore::LinkBackfillOptions opt;
-    opt.user_id = 1;
-    opt.min_similarity = (far_sim + related_sim) / 2;
-    opt.max_similarity = (related_sim + dup_sim) / 2;
-    auto r1 = store.backfill_links(judge, opt);
-    CHECK(r1.judged > 0);
-    CHECK(r1.linked == r1.judged);
-
-    // Nothing outside the similarity band was ever put to the model: a pair
-    // with nothing in common is the model being asked to invent a connection,
-    // and a near-identical pair is consolidate()'s work, not a link.
-    for (const auto& [a, b] : asked) {
-        CHECK(a.find("zqx") == std::string::npos);
-        CHECK(b.find("zqx") == std::string::npos);
-        CHECK(!(a == "the roof leaks when it rains" && b == "the roof leaks after rain"));
-    }
-
-    // A second run does not re-ask what the first one answered. This is what
-    // makes a capped nightly pass finish the pool instead of redoing the
-    // cheapest questions forever.
-    const size_t asked_first = asked.size();
-    auto r2 = store.backfill_links(judge, opt);
-    CHECK(asked.size() == asked_first);
-    CHECK(r2.judged == 0);
-
-    // A "no" is remembered as firmly as a "yes".
-    MemoryStore store2(temp_db("backfill_no"), &embedder);
-    store2.remember(1, "funes", "the roof leaks when it rains", "user");
-    store2.remember(1, "funes", "roofers quoted eight hundred", "user");
-    int calls = 0;
-    auto refuse = [&](const std::string&, const std::string&) { ++calls; return ""; };
-    MemoryStore::LinkBackfillOptions opt2;
-    opt2.user_id = 1;
-    opt2.min_similarity = opt.min_similarity;
-    opt2.max_similarity = opt.max_similarity;
-    auto n1 = store2.backfill_links(refuse, opt2);
-    CHECK(n1.judged > 0 && n1.linked == 0);
-    CHECK(store2.count_links(1) == 0);
-    const int after_first = calls;
-    store2.backfill_links(refuse, opt2);
-    CHECK(calls == after_first);
-
-    // A judge that throws leaves the pair unjudged — a model being down is
-    // not evidence that two memories are unrelated.
-    MemoryStore store3(temp_db("backfill_throw"), &embedder);
-    store3.remember(1, "funes", "the roof leaks when it rains", "user");
-    store3.remember(1, "funes", "roofers quoted eight hundred", "user");
-    auto thrower = [](const std::string&, const std::string&) -> std::string {
-        throw std::runtime_error("endpoint down");
-    };
-    store3.backfill_links(thrower, opt2);
-    int retried = 0;
-    auto counting = [&](const std::string&, const std::string&) { ++retried; return ""; };
-    store3.backfill_links(counting, opt2);
-    CHECK(retried > 0);
-    return 0;
-}
-
 int main() {
     int rc = 0;
     rc |= test_links_are_stored_and_scoped_to_one_account();
     rc |= test_deleting_a_memory_takes_its_links();
     rc |= test_recall_reaches_a_linked_memory_it_could_not_match();
     rc |= test_an_expanded_hit_cannot_outrank_its_anchor();
-    rc |= test_term_matches_fill_slots_without_displacing();
     rc |= test_recall_is_unchanged_when_there_is_nothing_to_add();
     rc |= test_keyword_only_mode_still_works();
-    rc |= test_the_backfill_asks_once_and_only_about_plausible_pairs();
     if (rc == 0) std::cout << "test_memory_links: all passed\n";
     return rc;
 }

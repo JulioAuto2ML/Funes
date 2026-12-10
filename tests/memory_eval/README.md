@@ -87,6 +87,12 @@ Conditions: `none` (no memory section; the model may still call `recall`),
 memories), `thrT_K` (top K at cosine ≥ T), and a `ctx` prefix on any of them
 (recall with the last exchange of the question's `history` too).
 
+The model gets up to three rounds of `recall` and then a fourth with tools
+withheld the way the agent loop's last step withholds them (`tool_choice:
+none` plus the loop's notice), so a call written as text there is discarded,
+not rescued. Any other tool it calls is answered "not available". With
+`--date`, the system prompt carries the same `## Today` line the agent adds.
+
 `--db COPY.db` reads a copy of a real pool instead of a fixture (it copies it
 again to a temporary file; the original is never opened). Its vectors are the
 ones its own model made, so prefixes need `--fixture`: to try another embedder

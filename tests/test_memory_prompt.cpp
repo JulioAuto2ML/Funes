@@ -41,11 +41,25 @@ int test_nothing_relevant_means_no_section() {
     return 0;
 }
 
+// 7.27: the day, not the UTC second, and the prompt says what day it is.
+int test_dates_in_the_prompt() {
+    const std::string list = funes::memory_list_text({mem(1, 0.9)});
+    CHECK(list == "- [2026-12-01] m1\n");
+    CHECK(funes::memory_prompt_section(list).find("the later one is the one that holds now")
+          != std::string::npos);
+    std::tm day{};
+    day.tm_year = 2026 - 1900; day.tm_mon = 11; day.tm_mday = 10;
+    std::mktime(&day);
+    CHECK(funes::today_section(day) == "\n\n## Today\nToday is Thursday, 2026-12-10.");
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_floor_keeps_order_and_drops_below();
     rc |= test_no_floor_keeps_everything();
     rc |= test_nothing_relevant_means_no_section();
+    rc |= test_dates_in_the_prompt();
     if (rc == 0) std::cout << "test_memory_prompt: all tests passed\n";
     return rc;
 }

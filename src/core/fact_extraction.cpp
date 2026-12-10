@@ -37,7 +37,7 @@ const json& fact_schema() {
 
 namespace {
 
-// Blunt on purpose, like merge_memories and judge_link in main.cpp: this runs
+// Blunt on purpose, like merge_memories in main.cpp: this runs
 // unattended against a local model, and every hedge it is allowed becomes a
 // stored memory. The rules are the defects in docs/memory-plan.md, in order:
 // no exchanges, no meta, no negatives, no relative dates.
@@ -48,9 +48,8 @@ const char* const kSystem =
     "{\"facts\": [{\"text\": \"...\", \"kind\": \"...\", \"replaces\": null}]}\n\n"
     "Keep a fact only if it will still be true and useful weeks from now: who the "
     "person is, the people and things in their life, their preferences, plans and "
-    "decisions, and things done that change their world (a reminder or job "
-    "scheduled or removed for them, a bill paid, a purchase made, something sent "
-    "on their behalf).\n\n"
+    "decisions, and things that happened to them (a bill paid, a purchase made, a "
+    "trip taken).\n\n"
     "Rules:\n"
     "- An empty list is the usual, correct answer. Greetings, thanks, questions, "
     "small talk, and anything about the assistant itself or its memory produce no "
@@ -62,8 +61,13 @@ const char* const kSystem =
     "- When the assistant lists what it remembers or summarises past "
     "conversations, that is not new: produce no facts from it.\n"
     "- Not the assistant's own work: files it saved, code, agents or settings it "
-    "wrote or changed, searches it ran, reports or drafts it produced. Those are "
-    "kept elsewhere.\n"
+    "wrote or changed, searches it ran, reports or drafts it produced, messages "
+    "it sent. Those are kept elsewhere.\n"
+    "- Never reminders, alarms or scheduled jobs — made, changed, run or deleted. "
+    "The schedule itself is the truth about them, and a remembered copy goes "
+    "stale: \"the reminder was deleted\" stays remembered after a new one is "
+    "made. How the person wants such things done (\"ask me before changing "
+    "the newsletter's schedule\") is a preference, and is kept.\n"
     "- Sometimes you are shown a Note instead of an exchange: something stored "
     "earlier, often several past conversations merged, in the assistant's words. "
     "Apply the same rules: keep only what it establishes about the person and "
@@ -262,8 +266,8 @@ FactExtractionReport run_fact_extraction(MemoryStore& memory, const CompleteFn& 
             }
             try {
                 // An update the model could not be trusted to apply (its target
-                // was taught, not extracted) is still stored; the link judge's
-                // contradicts verdict decides between the two.
+                // was taught, not extracted) is still stored next to it; the
+                // later date is what tells them apart (memory_prompt.h).
                 if (!f.claims_replacement) {
                     const auto [near_id, sim] = memory.nearest_live(e.user_id, e.agent, f.text,
                                                                     e.source_memory);
@@ -274,7 +278,8 @@ FactExtractionReport run_fact_extraction(MemoryStore& memory, const CompleteFn& 
                         continue;
                     }
                 }
-                const int64_t id = memory.remember(e.user_id, e.agent, f.text, "extracted", prov);
+                const int64_t id = memory.remember(e.user_id, e.agent, f.text, "extracted", prov,
+                                                      e.created_at);
                 ++stored;
                 std::cerr << "[facts] exchange " << e.id << " → #" << id << " (" << f.kind
                           << "): " << f.text << "\n";

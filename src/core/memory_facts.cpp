@@ -39,6 +39,38 @@ void MemoryStore::migrate_facts() {
     )sql");
     funes::sqlite::add_column_if_missing(db_, "memory_extract_queue", "kind",
                                          "TEXT NOT NULL DEFAULT 'exchange'");
+
+    // 7.27: a fact is as old as the exchange it came from. Before, it was
+    // dated by the pass that extracted it — every fact the 11-10 migration
+    // took from four months of logs read 2026-11-10, so neither the model nor
+    // anything else could tell an August "the job was deleted" from a
+    // December "the job runs at 20:00". The pass handles one exchange at a
+    // time and stores its facts just before finishing it, so a fact belongs
+    // to the first exchange of its account finished at or after it. Once.
+    exec_or_throw(db_, "BEGIN IMMEDIATE");
+    try {
+        bool dated = false;
+        { Stmt done(db_, "SELECT 1 FROM meta WHERE key = 'facts_dated'"); dated = done.step(); }
+        if (!dated) {
+            exec_or_throw(db_, R"sql(
+                UPDATE memories SET created_at = (
+                    SELECT q.created_at FROM memory_extract_queue q
+                    WHERE q.user_id = memories.user_id AND q.status = 'done'
+                      AND q.finished_at >= memories.created_at
+                    ORDER BY q.finished_at, q.id LIMIT 1)
+                WHERE source = 'extracted'
+                  AND (SELECT q.created_at FROM memory_extract_queue q
+                       WHERE q.user_id = memories.user_id AND q.status = 'done'
+                         AND q.finished_at >= memories.created_at
+                       ORDER BY q.finished_at, q.id LIMIT 1) < memories.created_at;
+                INSERT INTO meta(key, value) VALUES('facts_dated', datetime('now'));
+            )sql");
+        }
+        exec_or_throw(db_, "COMMIT");
+    } catch (...) {
+        exec_or_throw(db_, "ROLLBACK");
+        throw;
+    }
 }
 
 int64_t MemoryStore::enqueue_exchange(int64_t user_id, const std::string& agent,
@@ -320,7 +352,11 @@ bool MemoryStore::mentions(int64_t user_id, const std::string& term) {
     }
     pattern += '%';
     std::lock_guard<std::mutex> lock(mu_);
-    Stmt s(db_, "SELECT 1 FROM memories WHERE user_id = ? AND text LIKE ? ESCAPE '\\' LIMIT 1");
+    // Not from another extracted fact (7.27): an invented name, once stored,
+    // grounded the next fact that repeated it. yoda's #580 made the person's
+    // Ford a "Toyota Territory"; from then on "Toyota" was in a memory.
+    Stmt s(db_, "SELECT 1 FROM memories WHERE user_id = ? AND source != 'extracted' "
+                "AND text LIKE ? ESCAPE '\\' LIMIT 1");
     s.bind_int64(1, user_id);
     s.bind_text(2, pattern);
     return s.step();

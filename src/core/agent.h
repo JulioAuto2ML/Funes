@@ -56,9 +56,10 @@ struct AgentDefaults {
     double      memory_min_score = 0.0;
     // What a person's exchange leaves in long-term memory (FUNES_AUTO_MEMORY).
     // Extract (7.2): queued, and a background pass stores the facts it
-    // established (fact_extraction.h). Log: the pre-7.2 `User said … I
-    // replied …` memory. Off: nothing; the transcript is in turns either way.
-    enum class AutoMemory { Off, Log, Extract };
+    // established (fact_extraction.h). Off: nothing; the transcript is in
+    // turns either way. (Log, the pre-7.2 `User said … I replied …` memory,
+    // was removed in 7.27.)
+    enum class AutoMemory { Off, Extract };
     AutoMemory  auto_memory  = AutoMemory::Extract;
 
     // The caller's view of the other loaded agents, excluding itself: the ones

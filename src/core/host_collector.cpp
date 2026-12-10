@@ -152,8 +152,8 @@ void Collector::promote(int64_t id, const Event& e, Report& r) {
 
     // What changed before it broke: link a failure or anomaly to every
     // remembered change in the two hours before it, and to changes to the
-    // same subject in the day before that. The link judge (backfill_links)
-    // can still add or contradict; these are the ones arithmetic can see.
+    // same subject in the day before that: the ones arithmetic can see, and
+    // since 7.27 the only links there are.
     if (e.kind == "change") return;
     std::set<int64_t> linked;
     for (const auto& c : store_.query(e.ts - 2 * HOUR, {"change"}, "", 50))

@@ -14,6 +14,7 @@
 #include "auto_memory.h"
 #include "fact_extraction.h"
 #include "memory.h"
+#include "sqlite3.h"
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -373,6 +374,21 @@ int test_ungrounded_fact_is_not_stored() {
     return 0;
 }
 
+// 7.27: an extracted fact does not ground another. Otherwise one invention,
+// once stored, vouches for every later fact that repeats it.
+int test_extracted_fact_does_not_ground_a_name() {
+    MemoryStore m(fresh_db("grounding2"), nullptr);
+    m.remember(1, "funes", "Julio tiene una Toyota Territory SEL 1.8.", "extracted");
+    m.enqueue_exchange(1, "funes", "s1", "¿cuánto gasta mi auto en ruta?", "Unos 8,5 L/100 km.", {});
+    const auto r = funes::run_fact_extraction(m,
+        [](const std::vector<ChatMessage>&) -> std::string {
+            return R"({"facts":[{"text":"El usuario maneja una Toyota en ruta.","kind":"about_person"}]})";
+        });
+    CHECK(r.ungrounded == 1);
+    CHECK(r.facts == 0);
+    return 0;
+}
+
 // `{}` is the model's way of saying "nothing here": an answer, not a failure.
 int test_empty_object_means_no_facts() {
     std::vector<ExtractedFact> out;
@@ -396,6 +412,60 @@ int test_auto_text_round_trips() {
     CHECK(r == "¡Hola, Julio!");
     CHECK(!funes::parse_auto_memory_text("El usuario se llama Julio.", u, r));
     CHECK(!funes::parse_auto_memory_text("User said: \"unterminated", u, r));
+    return 0;
+}
+
+// 7.27: a fact is as old as what it was learnt from. A migrated August log
+// gives August facts, not facts dated the night the migration ran.
+int test_fact_takes_its_exchange_date() {
+    MemoryStore m(fresh_db("dated"), nullptr);
+    m.remember(1, "funes", funes::auto_memory_text("borrá el recordatorio del Relvar",
+                                                   "Listo, lo borré."),
+               "auto", {}, "2026-08-14 20:05:00");
+    CHECK(m.enqueue_auto_migration(1, 100, false).queued == 1);
+    funes::run_fact_extraction(m, [](const std::vector<ChatMessage>&) -> std::string {
+        return R"({"facts":[{"text":"El usuario dejó el Relvar.","kind":"event"}]})";
+    });
+    const auto facts = m.list(1, "funes");
+    bool found = false;
+    for (const auto& f : facts)
+        if (f.source == "extracted") {
+            found = true;
+            CHECK(f.created_at == "2026-08-14 20:05:00");
+        }
+    CHECK(found);
+    return 0;
+}
+
+// The one-off repair for facts stored before 7.27: each takes the date of the
+// first exchange its account finished at or after it.
+int test_undated_facts_are_repaired_once() {
+    const std::string path = fresh_db("redate");
+    int64_t early = 0, late = 0;
+    {
+        MemoryStore m(path, nullptr);
+        early = m.remember(1, "funes", "El usuario tiene un Ford.", "extracted");
+        late  = m.remember(1, "funes", "El usuario vive en Rosario.", "extracted");
+    }
+    {
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        const std::string sql =
+            "UPDATE memories SET created_at = '2026-11-10 21:50:00' WHERE id = " + std::to_string(early) + ";"
+            "UPDATE memories SET created_at = '2026-11-10 21:51:00' WHERE id = " + std::to_string(late) + ";"
+            "INSERT INTO memory_extract_queue(user_id, agent, user_text, reply, status, created_at, finished_at) VALUES"
+            " (1, 'funes', 'a', 'b', 'done', '2026-07-27 16:50:52', '2026-11-10 21:50:05'),"
+            " (1, 'funes', 'c', 'd', 'done', '2026-08-03 18:46:55', '2026-11-10 21:51:10'),"
+            " (2, 'funes', 'e', 'f', 'done', '2026-01-01 00:00:00', '2026-11-10 21:50:01');"
+            "DELETE FROM meta WHERE key = 'facts_dated';";
+        CHECK(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    MemoryStore m(path, nullptr);
+    for (const auto& f : m.list(1, "funes")) {
+        if (f.id == early) CHECK(f.created_at == "2026-07-27 16:50:52");
+        if (f.id == late)  CHECK(f.created_at == "2026-08-03 18:46:55");
+    }
     return 0;
 }
 
@@ -519,27 +589,11 @@ int test_failed_migration_leaves_the_log_live() {
     return 0;
 }
 
-// The link judge's "contradicts" verdict retires the older of the two.
-int test_contradicts_verdict_supersedes_older() {
-    FakeEmbedder emb;
-    MemoryStore m(fresh_db("contradicts"), &emb);
-    const int64_t older = m.remember(1, "funes", "The weekly backup runs on Sunday night.", "tool");
-    const int64_t newer = m.remember(1, "funes", "The weekly backup runs on Monday night.", "tool");
-
-    MemoryStore::LinkBackfillOptions opt;
-    opt.user_id = 1;
-    opt.min_similarity = 0.0;
-    opt.max_similarity = 1.0;
-    const auto report = m.backfill_links(
-        [](const std::string&, const std::string&) { return std::string("contradicts"); }, opt);
-    CHECK(report.superseded == 1);
-    CHECK(!recalled(m, "weekly backup night", older));
-    CHECK(recalled(m, "weekly backup night", newer));
-    return 0;
-}
-
 int main() {
     int rc = 0;
+    rc |= test_fact_takes_its_exchange_date();
+    rc |= test_undated_facts_are_repaired_once();
+    rc |= test_extracted_fact_does_not_ground_a_name();
     rc |= test_parse_facts();
     rc |= test_prompt_shows_known_ids_and_date();
     rc |= test_queue_lifecycle();
@@ -556,7 +610,6 @@ int main() {
     rc |= test_migration_queues_logs_once_and_archives_them();
     rc |= test_migration_takes_consolidated_rows_as_notes();
     rc |= test_failed_migration_leaves_the_log_live();
-    rc |= test_contradicts_verdict_supersedes_older();
     if (rc == 0) std::cout << "test_fact_extraction: all tests passed\n";
     return rc;
 }

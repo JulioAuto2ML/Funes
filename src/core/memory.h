@@ -112,9 +112,14 @@ public:
     // prov records where the text came from (memory_provenance.h). The text
     // is stored as given; a tainted memory is attributed when it is read back
     // (Memory::presented), not here.
+    // created_at ("YYYY-MM-DD HH:MM:SS", UTC) dates the memory when it was
+    // learned earlier than it is stored: an extracted fact carries the date of
+    // the exchange it came from (7.27), not of the pass that read it. Empty =
+    // now.
     int64_t remember(int64_t user_id, const std::string& agent,
                      const std::string& text, const std::string& source,
-                     const funes::Provenance& prov = {});
+                     const funes::Provenance& prov = {},
+                     const std::string& created_at = "");
 
     // Semantic search when embeddings are available, keyword search otherwise.
     // agent filters to that agent's memories; empty = all of this user's agents.
@@ -186,9 +191,11 @@ public:
     // however obviously related a person would find them.
     //
     // A link is an explicit "these belong together", stored alongside the
-    // memories rather than inferred at query time. recall() expands one hop
-    // through links and unions in FTS5 term matches, which gives two ways to
-    // reach a memory that do not depend on the query resembling its text.
+    // memories rather than inferred at query time; recall() expands one hop
+    // through them. Since 7.27 only code writes links — the host collector's
+    // "this failure followed this change" (main.cpp). The model-judged ones
+    // the 5.0 backfill wrote were removed: on yoda's traffic they changed 21
+    // of 648 top-6 slots and improved none (docs/memory-plan.md).
     //
     // Both endpoints must belong to the caller, checked in the SQL like every
     // other predicate here (see the class comment). A link is written directed
@@ -204,8 +211,7 @@ public:
 
     // False if either id is missing or belongs to another account — the same
     // answer for both, so ids cannot be probed. Calling it twice is not an
-    // error: the backfill pass proposes the same pair across runs, and the
-    // second proposal updates the weight rather than failing.
+    // error: the second call updates the weight rather than failing.
     bool link_memories(int64_t user_id, int64_t from_id, int64_t to_id,
                        const std::string& rel_type = "related", double weight = 1.0);
     bool unlink_memories(int64_t user_id, int64_t from_id, int64_t to_id,
@@ -214,44 +220,6 @@ public:
     // this user's — indistinguishable from "no links", deliberately.
     std::vector<Link> links_of(int64_t user_id, int64_t id);
     int64_t count_links(int64_t user_id);
-
-    // Links have to come from somewhere, and "somewhere" is a judgement about
-    // meaning — the one thing in this file that needs a model. Same shape as
-    // MergeFn below: the store finds the candidate pairs (cheap, deterministic,
-    // vector arithmetic) and asks about each one; the caller supplies the
-    // model. Returns the relation type to record, or "" for no relation.
-    // Throwing is allowed and safe: that pair is skipped and the run goes on.
-    using LinkJudgeFn = std::function<std::string(const std::string& a,
-                                                  const std::string& b)>;
-
-    struct LinkBackfillOptions {
-        int64_t     user_id = -1;           // <0 = every user, one pool at a time
-        std::string agent;                  // empty = every agent
-        // The band a pair has to fall in to be worth asking about. Below the
-        // floor they have nothing to do with each other and the model is being
-        // asked to invent a connection; above the ceiling they are the same
-        // fact twice, which is consolidate()'s job, not a link's.
-        double      min_similarity = 0.55;
-        double      max_similarity = 0.92;
-        int         neighbours     = 5;     // candidates considered per anchor
-        size_t      max_anchors    = 40;    // cap model calls per run
-    };
-
-    struct LinkBackfillReport {
-        int anchors_seen = 0;
-        int judged       = 0;   // pairs actually put to the model
-        int linked       = 0;   // pairs it said were related
-        int skipped      = 0;   // pairs judged before, or the judge threw
-        int superseded   = 0;   // "contradicts" verdicts that retired the older one
-    };
-
-    // Safe to call from a background thread. Every pair the judge sees is
-    // recorded whatever the verdict, so a second run does not re-ask the same
-    // question — which is what makes a capped run resumable rather than a run
-    // that keeps redoing the cheapest work. Without an embedder there are no
-    // neighbours to propose and this does nothing.
-    LinkBackfillReport backfill_links(const LinkJudgeFn& judge,
-                                      const LinkBackfillOptions& opt);
 
     // ── Fact extraction queue (7.2, docs/memory-plan.md phase 4) ─────────────
     // A person's exchange is not stored as a memory any more; it is queued,
@@ -313,9 +281,10 @@ public:
     MigrationReport enqueue_auto_migration(int64_t user_id, size_t limit, bool dry_run);
     // Out of recall / back into it. Owner-checked like everything else.
     bool archive(int64_t user_id, int64_t id);
-    // Whether any of this user's memories — live, archived or retired —
-    // contains `term` (ASCII case-insensitive). The extraction pass's
-    // grounding check: a name the person has used before is not invented.
+    // Whether any of this user's memories — live, archived or retired, but
+    // not one the extraction pass itself wrote (7.27) — contains `term`
+    // (ASCII case-insensitive). The extraction pass's grounding check: a name
+    // the person has used before is not invented.
     bool mentions(int64_t user_id, const std::string& term);
     // A reply drew on these (citation.h): cited_count + 1, last_cited_at.
     void mark_cited(int64_t user_id, const std::vector<int64_t>& ids);
@@ -619,13 +588,12 @@ private:
                                         const std::vector<float>& qvec, int k);
     std::vector<Memory> recall_keyword(int64_t user_id, const std::string& agent,
                                        const std::string& query, int k);
-    // Both called with mu_ held, both *append* to `hits` and never reorder or
-    // drop what is already there. That is the safety property the two widening
-    // paths rest on: whatever the flat search found is still found, so the
-    // worst case of a bad link or a spurious term match is a wasted slot at
-    // the bottom of the list rather than a lost answer at the top.
+    // Called with mu_ held; *appends* to `hits` and never reorders or drops
+    // what is already there, so the worst case of a bad link is a wasted slot
+    // at the bottom of the list rather than a lost answer at the top.
     void expand_links(int64_t user_id, const std::string& agent,
                       std::vector<Memory>& hits, int k);
+    // Keyword mode only (7.27): FTS5 term matches appended below `hits`.
     void fts_fill(int64_t user_id, const std::string& agent,
                   const std::string& query, std::vector<Memory>& hits, int k);
     // True once memories_fts exists and is usable. False on a build whose

@@ -184,10 +184,58 @@ name?", and the weight used to hold it down. In extract mode, how yoda runs:
 | nomic, cosine only | 0.742 | 0.667 | 0.167 | 0.217 |
 | Qwen3-Embedding, cosine only | 0.775 | 0.733 | 0.233 | 0.133 |
 
-Next, in order: real dates (a migrated fact takes its turn's date) and today's
-date in the prompt; no system state as memory (jobs, reminders, the
-assistant's own actions — the cron table is the truth); remove links, FTS
-fill, `lang` and `FUNES_AUTO_MEMORY=log`; the `recall` calls written as text.
+### 7.27: the rest of the list
+
+- **Dates.** A fact is dated by its exchange (`remember(..., created_at)`);
+  the facts already stored were re-dated once from the queue (the pass
+  finishes one exchange at a time, so a fact belongs to the first exchange
+  of its account finished at or after it — on yoda all 61 mapped to exactly
+  one). The 11-10 migration's facts now spread from July to December. The
+  prompt has a `## Today` line (date only: a line that changed every minute
+  would spoil llama.cpp's prompt cache for everything after it), memories
+  show the day they were learned, and the framing says the later of two
+  disagreeing memories is the one that holds.
+- **No system state.** The extractor keeps no reminders, jobs or the
+  assistant's own actions; `remember` says the same; `funes` has
+  `list_jobs` and is told the schedule, not a memory, says what runs. The
+  eleven such memories on yoda were archived (#506, 515, 551, 553, 558–560,
+  562, 568, 569, 1117; backup `data/backups/memory-before-7.27-archive-20261210.db`).
+  How the person wants jobs handled ("ask before changing the newsletter's
+  schedule") is a preference and stays.
+- **Grounding.** A name in a fact must appear in its exchange, the memories
+  shown with it, or a memory that is not itself extracted. #580 ("Toyota
+  Territory"; the car is a Ford) names a make that is in neither its
+  exchange nor any other memory, and while it is stored, the old check
+  would have let "Toyota" ground the next invention too.
+- **Removed.** The model-judged links and their overnight pass (312 links on
+  yoda: 21 of 648 top-6 slots changed, none better) and
+  `memory_link_judgments`; `lang`, never read; `FUNES_AUTO_MEMORY=log`.
+  The machine's `preceded_by` links stay — code writes them. FTS stays as
+  keyword mode's term search (without it a recall with no embedder found
+  almost nothing: LIKE matches the whole sentence), but no longer fills
+  under semantic recall, and its trigger re-indexes on a text change only
+  (it rewrote the row on every recall_count bump).
+- **Tool calls as text.** The 59 rescued `recall` calls were the lab's own
+  doing: its last round sent no tools, so the text was rescued, where the
+  agent loop sends `tool_choice: none` and discards it. Production's funes
+  never wrote one. On yoda, 60 days held ~70 rescues: the curator asking for
+  `publish_issue` after it was refused (budget spent, identical repeat) —
+  the refusal is the right answer — and 7 that ran with the tool on offer.
+  The lab now ends like the loop, and a rescue logs the tool, whether the
+  markup was wrapped, and any prose before it, so the next one says what
+  llama.cpp's parser missed.
+
+Measured on the same 25 labelled questions (yoda's pool re-dated, the eleven
+state memories left out, funes's new prompt, Qwen3 + floor 0.45, k 4): 21
+answered as with 7.26, one fixed — "is the Relvar reminder still on?" no
+longer answers "deleted in August" but says it would have to check
+`list_jobs` — and three (when the noticiero runs, which days the Spanish
+newsletter goes out, how often the TV picture changes) went from right to
+"I don't have that", because they had been answered from job memories.
+The lab offers no `list_jobs`; in production they are answered from the
+schedule itself, which is the point. The Galicia offer is now "August",
+its real date, not "November 10". #580's Toyota is still there: a person's
+memory, left for the person to correct.
 
 ## The question
 

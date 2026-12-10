@@ -80,7 +80,9 @@ void register_memory_tools(ToolRegistry& reg, MemoryStore& store) {
     reg.add({
         "remember",
         "Store a fact in persistent memory so it survives across conversations. "
-        "Use short, self-contained sentences (who/what, no pronouns).",
+        "Use short, self-contained sentences (who/what, no pronouns). Facts about "
+        "the person and their world only — not reminders, scheduled jobs or what "
+        "you did: those are kept elsewhere (list_jobs), and a copy here goes stale.",
         {
             {"type", "object"},
             {"properties", {

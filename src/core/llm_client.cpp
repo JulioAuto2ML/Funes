@@ -363,9 +363,29 @@ static bool recover_xml_tool_calls(CompletionResponse& out) {
     return recovered;
 }
 
+// What a rescued call looked like, for the log: the tool names, whether the
+// markup had its <tool_call> wrapper, and any prose before it — the shape the
+// server's parser missed, not the arguments (summarize_tool_args masks those
+// on the [tool] line that follows). 7.27: on yoda most rescues were a model
+// asking for a tool it had just been refused (publish_issue after its budget
+// was spent), but a few ran with the tool on offer, and the journal could not
+// say why.
+static std::string recovery_note(const CompletionResponse& out, const std::string& raw) {
+    std::string names;
+    for (const auto& c : out.tool_calls) names += (names.empty() ? "" : ",") + c.name;
+    size_t markup = raw.find('<');
+    if (raw.find('{') < markup) markup = raw.find('{');
+    std::string before = raw.substr(0, std::min<size_t>(markup == std::string::npos ? 0 : markup, 80));
+    for (char& ch : before) if (ch == '\n' || ch == '\r') ch = ' ';
+    return " (" + names + "; " + (raw.find("<tool_call>") != std::string::npos ? "wrapped" : "unwrapped")
+         + (before.find_first_not_of(' ') != std::string::npos ? "; after text: \"" + before + "\"" : "")
+         + ")";
+}
+
 void LLMClient::recover_tool_calls_from_content(CompletionResponse& out,
                                                bool tools_withheld) {
     if (!out.tool_calls.empty() || out.content.empty()) return;
+    const std::string raw = out.content;
 
     auto parse_tc = [&](const json& j) -> bool {
         if (!j.is_object()) return false;
@@ -407,14 +427,16 @@ void LLMClient::recover_tool_calls_from_content(CompletionResponse& out,
             recovered = parse_tc(j);
         }
         if (recovered) {
-            std::cerr << "[llm_client] WARNING: tool call recovered from content field\n";
+            std::cerr << "[llm_client] WARNING: tool call recovered from content field"
+                      << recovery_note(out, raw) << "\n";
             out.content.clear();
         }
     } catch (...) {
         // Not JSON — try the XML-ish <function=..><parameter=..> fallback
         // format some local models emit instead.
         if (recover_xml_tool_calls(out)) {
-            std::cerr << "[llm_client] WARNING: tool call recovered from XML-style content\n";
+            std::cerr << "[llm_client] WARNING: tool call recovered from XML-style content"
+                      << recovery_note(out, raw) << "\n";
             out.content.clear();
         }
     }

@@ -397,12 +397,15 @@ queues it (`memory_extract_queue`, `memory_facts.cpp`) and a background thread
 in `main.cpp` runs `run_fact_extraction` (`fact_extraction.h`): one gated model
 call per exchange, answer checked against `fact_schema()`, each fact stored as
 source `extracted` carrying the run's taint; a fact within 0.85
-cosine of a live memory is a restatement and is dropped. `log` keeps the old
-`User said …` rows. A fact's `replaces` (honoured only for an `extracted` or
-`auto` target — a taught fact is not the extractor's to retire), or a link
-judge's `contradicts`, calls `MemoryStore::supersede(older, newer)`: the older row gets
+cosine of a live memory is a restatement and is dropped. A fact is dated by
+its exchange, not by the pass (7.27), and the extractor keeps no reminders,
+jobs or the assistant's own actions — the schedule is the truth about those,
+and `funes` reads it with `list_jobs`. (`log`, one `User said …` row per
+exchange, was removed in 7.27.) A fact's `replaces` (honoured only for an
+`extracted` or `auto` target — a taught fact is not the extractor's to retire)
+calls `MemoryStore::supersede(older, newer)`: the older row gets
 `superseded_by` and leaves every recall path (semantic, keyword, FTS, link
-expansion, backfill, consolidation) but stays in the table; `unsupersede` /
+expansion, consolidation) but stays in the table; `unsupersede` /
 `POST /api/memories/<id>/restore` undoes it. Its guards live in the UPDATE:
 tainted never retires untainted, only `user` retires `user`. A new query over
 `memories` that feeds recall must filter `superseded_by IS NULL AND archived = 0`.
@@ -410,33 +413,31 @@ tainted never retires untainted, only `user` retires `user`. A new query over
 7.3 adds the two remaining memory-plan phases. `funes memory-migrate [--apply]`
 queues the live `auto` rows for that same pass (`enqueue_auto_migration`,
 dry run by default, `--undo` restores); each log is archived once its
-exchange is handled, facts or none. The worker runs in `log` mode too and
-then handles only migration rows. And every reply records which recalled
+exchange is handled, facts or none. And every reply records which recalled
 memories it *cited* (`citation.h`: it repeats two and at least half of a
 memory's distinctive terms); consolidation's step 3 archives `extracted`/`auto`
 memories never cited and never linked after `FUNES_ARCHIVE_UNCITED_DAYS` (90),
 counted only from `meta.cited_since` so an upgrade archives nothing at once.
 Migration takes `consolidated` rows too (as a "note" when not in exchange
 shape). Every extracted fact is grounded: a capitalised name in it must occur
-in its source or in one of the person's memories (`proper_nouns`,
-`MemoryStore::mentions`) — the 27B invented a car make twice on yoda's pool.
+in its source or in one of the person's memories other than an extracted fact
+(`proper_nouns`, `MemoryStore::mentions`) — the 27B invented a car make twice
+on yoda's pool, and once stored, an invented "Toyota" grounded the next one.
+The prompt says what day it is, and each injected memory shows the day it was
+learned (`memory_prompt.h`, 7.27).
 
-As of 5.0 recall is no longer a single flat similarity search. Two passes run
-after it and **only ever append** to what it found: a one-hop expansion through
-`memory_links` (an explicit "these belong together", stored between two of one
-account's memories), and an FTS5 term match (`memories_fts`, an external-content
-index kept in sync by triggers). Ordering it that way is what makes "connected
-memories cannot make recall worse" a property of the code rather than a hope
-about weights — an expanded hit inherits its anchor's score times the link
-weight times a decay below 1, so it can never outrank the memory it was reached
-through, and term matches enter below the weakest direct hit. Links come from
-`backfill_links()`, a capped, resumable background pass that asks the model
-about one candidate pair at a time (`FUNES_LINK_BACKFILL`, on by default since
-7.0: each call first waits for no agent run in flight and low CPU/IO pressure,
-`src/core/busy_gate.h`, because the GPU it uses is the chat path's). Every
-verdict is recorded in `memory_link_judgments`, including the negatives — a
-capped run that re-asked the questions it already answered would never reach
-the end of the pool.
+As of 5.0 recall can follow `memory_links`, one hop, **only ever appending**
+to what the similarity search found: an expanded hit inherits its anchor's
+score times the link weight times a decay below 1, so it can never outrank the
+memory it was reached through. Since 7.27 the only links are code's — the
+machine collector's "this failure followed this change" (`preceded_by`). The
+5.0 overnight pass that had the model judge which memories were related
+(`backfill_links`, `memory_link_judgments`) was removed with the links it
+wrote: on yoda's real traffic they changed 21 of 648 top-6 slots and improved
+none. The FTS5 term match (`memories_fts`) now runs only in keyword mode — no
+embedder, or the minutes a new one re-embeds — where the LIKE search alone
+matches a whole sentence almost never; its UPDATE trigger fires on a text
+change only. The `lang` column is no longer written.
 
 7.7 gives the machine a memory of its own (`src/core/host_collector.h`, OS plan
 phase 4). A `system` account, `machine`, owns a pool nobody can log in to

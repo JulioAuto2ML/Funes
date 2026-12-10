@@ -8,7 +8,7 @@ allowlist, and a handful of knobs, not an independent binary or container.
 
 | Agent | Role | Key tools | Steps |
 |---|---|---|---|
-| `funes` | Orchestrator. The only agent the user talks to. | delegate_to_agent, web_search, remember/recall, read/write_file | 8 |
+| `funes` | Orchestrator. The only agent the user talks to. | delegate_to_agent, web_search, remember/recall, list_jobs, read/write_file | 8 |
 | `operator` | Workspace and scheduler. Files, shell, cron jobs. | read/write_file, execute_shell, schedule/list/cancel_job | 12 |
 | `researcher` | Deep web research with source attribution. | web_search, web_fetch, remember/recall | 20 |
 | `monitor-argy` | Argentine macro indicators from official sources (hosted MCP server, streamable HTTP). | listar_series, obtener_serie, coyuntura, calendario | 8 |

@@ -18,7 +18,6 @@
 #include <sstream>
 #include "sqlite3.h"
 #include "sqlite-vec.h"
-#include "lang_detect.h"
 #include "sqlite_util.h"
 #include "text_utils.h"
 #include <algorithm>
@@ -248,10 +247,9 @@ void MemoryStore::migrate() {
     )sql");
 
     // ── 5.0 ───────────────────────────────────────────────────────────────────
-    // Which language a memory is written in. Nullable with no default: NULL is
-    // "not known", which is the truthful state for every row that predates the
-    // detector and is distinct from any language it might have been. Nothing
-    // filters recall on it — see lang_detect.h.
+    // Which language a memory is written in — written from 5.0 to 7.26 and
+    // never read; nothing writes it since 7.27 (the embedder is multilingual).
+    // The column stays: dropping it would mean another table rebuild.
     //
     // Added here rather than beside the other add_column_if_missing calls
     // above, and the position is load-bearing: the 4.0 `schema_user_scoped`
@@ -316,20 +314,26 @@ void MemoryStore::migrate() {
             PRIMARY KEY (from_id, to_id, rel_type)
         );
         CREATE INDEX IF NOT EXISTS idx_memory_links_to ON memory_links(to_id);
-
-        -- Every pair the backfill has already asked about, related or not.
-        -- Without it, a run capped at 40 anchors spends its budget re-asking
-        -- the questions the last run already answered "no" to, and the pass
-        -- never reaches the end of the pool. The negative verdicts are the
-        -- majority and they are the ones worth remembering.
-        CREATE TABLE IF NOT EXISTS memory_link_judgments (
-            lo_id      INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-            hi_id      INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-            related    INTEGER NOT NULL,
-            judged_at  TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (lo_id, hi_id)
-        );
     )sql");
+
+    // ── 7.27: what the memory lab found did nothing (docs/memory-plan.md) ────
+    // The model-judged links ('related', 'elaborates', 'contradicts', …, from
+    // the overnight backfill) changed 21 of 648 top-6 slots on yoda's real
+    // traffic, none for the better. They go, with the judgments. The host
+    // collector's 'preceded_by' links are written by code and stay.
+    exec_or_throw(db_, "DROP TABLE IF EXISTS memory_link_judgments;");
+    {
+        bool done = false;
+        { Stmt s(db_, "SELECT 1 FROM meta WHERE key = 'judged_links_removed'"); done = s.step(); }
+        if (!done) {
+            exec_or_throw(db_, "DELETE FROM memory_links WHERE rel_type != 'preceded_by';");
+            const int removed = sqlite3_changes(db_);
+            exec_or_throw(db_, "INSERT INTO meta(key, value) "
+                               "VALUES('judged_links_removed', datetime('now'));");
+            if (removed > 0)
+                std::cerr << "[memory] removed " << removed << " model-judged memory links (7.27)\n";
+        }
+    }
 
     // FTS5 over the memory text, as an external-content table: the index is
     // derived from `memories` and the triggers keep it there, so there is one
@@ -339,6 +343,13 @@ void MemoryStore::migrate() {
     // matching and keep everything else, rather than refuse to open a database
     // that is otherwise fine — recall then behaves exactly as it did in 4.x.
     try {
+        // 7.27: re-indexed only when the text changes. Before, every
+        // recall_count bump and archive deleted and re-added the row.
+        std::string au;
+        { Stmt t(db_, "SELECT sql FROM sqlite_master WHERE name = 'memories_fts_au'");
+          if (t.step()) au = t.col_text(0); }
+        if (!au.empty() && au.find("UPDATE OF text") == std::string::npos)
+            exec_or_throw(db_, "DROP TRIGGER memories_fts_au;");
         exec_or_throw(db_, R"sql(
             CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts
                 USING fts5(text, content='memories', content_rowid='id');
@@ -349,7 +360,7 @@ void MemoryStore::migrate() {
                 INSERT INTO memories_fts(memories_fts, rowid, text)
                     VALUES('delete', old.id, old.text);
             END;
-            CREATE TRIGGER IF NOT EXISTS memories_fts_au AFTER UPDATE ON memories BEGIN
+            CREATE TRIGGER IF NOT EXISTS memories_fts_au AFTER UPDATE OF text ON memories BEGIN
                 INSERT INTO memories_fts(memories_fts, rowid, text)
                     VALUES('delete', old.id, old.text);
                 INSERT INTO memories_fts(rowid, text) VALUES (new.id, new.text);
@@ -481,7 +492,8 @@ void MemoryStore::insert_vector(int64_t user_id, int64_t memory_id,
 
 int64_t MemoryStore::remember(int64_t user_id, const std::string& agent,
                               const std::string& text, const std::string& source,
-                              const funes::Provenance& prov) {
+                              const funes::Provenance& prov,
+                              const std::string& created_at) {
     if (agent.empty() || text.empty())
         throw std::runtime_error("remember: agent and text must be non-empty");
     if (user_id <= 0)
@@ -493,25 +505,17 @@ int64_t MemoryStore::remember(int64_t user_id, const std::string& agent,
     std::lock_guard<std::mutex> lock(mu_);
 
     {
-        // NULL, not "", when the text does not say which language it is: the
-        // column means "this is what language it is in", and an empty string
-        // would make "unlabelled" a value that sorts and groups alongside
-        // real ones. Detected on the write path because it is a word-list
-        // scan over one sentence — see lang_detect.h for why it is not a
-        // model call.
-        const std::string lang = funes::detect_language(text);
         Stmt s(db_, "INSERT OR IGNORE INTO memories"
-                    "(user_id, agent, text, source, lang, origin, tainted) "
-                    "VALUES(?,?,?,?,?,?,?)");
+                    "(user_id, agent, text, source, origin, tainted, created_at) "
+                    "VALUES(?,?,?,?,?,?, COALESCE(NULLIF(?, ''), datetime('now')))");
         s.bind_int64(1, user_id);
         s.bind_text(2, agent);
         s.bind_text(3, text);
         s.bind_text(4, source);
-        if (lang.empty()) sqlite3_bind_null(s.p, 5);
-        else              s.bind_text(5, lang);
-        if (prov.origin.empty()) sqlite3_bind_null(s.p, 6);
-        else                     s.bind_text(6, prov.origin);
-        s.bind_int64(7, prov.tainted ? 1 : 0);
+        if (prov.origin.empty()) sqlite3_bind_null(s.p, 5);
+        else                     s.bind_text(5, prov.origin);
+        s.bind_int64(6, prov.tainted ? 1 : 0);
+        s.bind_text(7, created_at);
         s.step();
     }
 
@@ -543,13 +547,13 @@ std::vector<MemoryStore::Memory> MemoryStore::recall(int64_t user_id,
     if (query.empty() || k <= 0 || user_id <= 0) return {};
 
     // 5.0: whatever the flat search finds is the spine of the answer, and the
-    // two widening passes only ever append to it. Ordering that decision this
-    // way — rather than scoring all three sources into one pool — is what
-    // makes "connected memories cannot make recall worse" a property of the
-    // code instead of a hope about the weights.
+    // link expansion only ever appends to it — which is what makes "connected
+    // memories cannot make recall worse" a property of the code instead of a
+    // hope about the weights. Since 7.27 the only links are the host
+    // collector's (a failure and the changes before it), and FTS term
+    // matching runs only in keyword mode.
     auto widen = [&](std::vector<Memory> direct) {
         expand_links(user_id, agent, direct, k);
-        fts_fill(user_id, agent, query, direct, k);
         std::stable_sort(direct.begin(), direct.end(),
                          [](const Memory& a, const Memory& b) { return a.score > b.score; });
         if (static_cast<int>(direct.size()) > k) direct.resize(k);
@@ -565,11 +569,15 @@ std::vector<MemoryStore::Memory> MemoryStore::recall(int64_t user_id,
             if (!results.empty()) return widen(std::move(results));
         }
         // No vec table yet, dimension mismatch, or empty index → keyword.
-        return widen(recall_keyword(user_id, agent, query, k));
+        auto hits = recall_keyword(user_id, agent, query, k);
+        fts_fill(user_id, agent, query, hits, k);
+        return widen(std::move(hits));
     }
 
     std::lock_guard<std::mutex> lock(mu_);
-    return widen(recall_keyword(user_id, agent, query, k));
+    auto hits = recall_keyword(user_id, agent, query, k);
+    fts_fill(user_id, agent, query, hits, k);
+    return widen(std::move(hits));
 }
 
 // Called with mu_ held, from every path that hands memories back to an agent.
@@ -792,8 +800,10 @@ void MemoryStore::expand_links(int64_t user_id, const std::string& agent,
     for (auto& m : found) hits.push_back(std::move(m));
 }
 
-// Term matches for memories the vector search did not surface. Appends below
-// everything already found; see FTS_CEILING.
+// Term matches, in keyword mode only (7.27): with no embedder, or while a new
+// one re-embeds the pool, the LIKE search above matches a whole sentence
+// almost never. Appends below everything already found; see FTS_CEILING.
+// Under semantic recall it is not run — on yoda it never added anything there.
 void MemoryStore::fts_fill(int64_t user_id, const std::string& agent,
                            const std::string& query, std::vector<Memory>& hits, int k) {
     if (!fts_available_) return;
@@ -858,163 +868,6 @@ void MemoryStore::fts_fill(int64_t user_id, const std::string& agent,
         // term matching existed.
         std::cerr << "[memory] term match skipped: " << e.what() << "\n";
     }
-}
-
-MemoryStore::LinkBackfillReport MemoryStore::backfill_links(
-    const LinkJudgeFn& judge, const LinkBackfillOptions& opt) {
-    LinkBackfillReport report;
-    if (!judge || !semantic_available() || dim_ == 0) return report;
-
-    // One pool at a time, like consolidate(): a link between two accounts'
-    // memories is the thing this whole subsystem must not produce, and the
-    // cheapest way to guarantee it is never to hand the judge a pair that
-    // spans two of them.
-    if (opt.user_id < 0) {
-        for (int64_t uid : user_ids_with_memories()) {
-            LinkBackfillOptions per_user = opt;
-            per_user.user_id = uid;
-            LinkBackfillReport r = backfill_links(judge, per_user);
-            report.anchors_seen += r.anchors_seen;
-            report.judged       += r.judged;
-            report.linked       += r.linked;
-            report.skipped      += r.skipped;
-        }
-        return report;
-    }
-
-    // Anchors: the memories with the fewest judgements so far, so a capped run
-    // works on the part of the pool that has had the least attention rather
-    // than starting from the top every time.
-    std::vector<int64_t> anchors;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        std::string sql = R"sql(
-            SELECT m.id FROM memories m
-            JOIN vec_memories v ON v.memory_id = m.id
-            WHERE m.user_id = ? AND m.superseded_by IS NULL AND m.archived = 0
-        )sql";
-        if (!opt.agent.empty()) sql += " AND m.agent = ?";
-        sql += R"sql(
-            ORDER BY (SELECT COUNT(*) FROM memory_link_judgments j
-                      WHERE j.lo_id = m.id OR j.hi_id = m.id) ASC, m.id ASC
-            LIMIT ?
-        )sql";
-        Stmt s(db_, sql.c_str());
-        int i = 1;
-        s.bind_int64(i++, opt.user_id);
-        if (!opt.agent.empty()) s.bind_text(i++, opt.agent);
-        s.bind_int64(i, static_cast<int64_t>(opt.max_anchors));
-        while (s.step()) anchors.push_back(s.col_int64(0));
-    }
-
-    for (int64_t anchor_id : anchors) {
-        ++report.anchors_seen;
-
-        // Candidate pairs, chosen by arithmetic before anything is asked of a
-        // model: neighbours inside the similarity band, same agent, not
-        // already judged. This is the deterministic-over-agentic split — the
-        // model is asked one question about one pair, never to go looking.
-        struct Candidate { int64_t id; std::string text; };
-        std::string anchor_text;
-        std::vector<Candidate> candidates;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            std::vector<float> vec;
-            {
-                Stmt s(db_, "SELECT embedding FROM vec_memories WHERE memory_id = ?");
-                s.bind_int64(1, anchor_id);
-                if (!s.step()) continue;
-                vec = s.col_floats(0);
-            }
-            if (vec.empty() || static_cast<int>(vec.size()) != dim_) continue;
-
-            std::string anchor_agent;
-            {
-                Stmt s(db_, "SELECT text, agent FROM memories WHERE id = ? AND user_id = ?");
-                s.bind_int64(1, anchor_id);
-                s.bind_int64(2, opt.user_id);
-                if (!s.step()) continue;
-                anchor_text  = s.col_text(0);
-                anchor_agent = s.col_text(1);
-            }
-
-            Stmt s(db_, R"sql(
-                SELECT m.id, m.text, m.agent, v.distance,
-                       m.superseded_by IS NULL AND m.archived = 0
-                FROM vec_memories v
-                JOIN memories m ON m.id = v.memory_id
-                WHERE v.user_id = ? AND v.embedding MATCH ? AND v.k = ?
-                ORDER BY v.distance
-            )sql");
-            s.bind_int64(1, opt.user_id);
-            s.bind_blob(2, vec.data(), vec.size() * sizeof(float));
-            s.bind_int64(3, opt.neighbours + 1);   // +1: the anchor matches itself
-
-            while (s.step()) {
-                const int64_t id = s.col_int64(0);
-                if (id == anchor_id) continue;
-                if (s.col_int64(4) == 0) continue;   // retired: not linked to anything new
-                // Two agents' memories are not each other's context, the same
-                // way consolidate() refuses to merge across agents.
-                if (s.col_text(2) != anchor_agent) continue;
-                const double similarity = 1.0 - s.col_double(3);
-                if (similarity < opt.min_similarity) continue;
-                if (similarity > opt.max_similarity) continue;   // consolidate's job
-
-                const int64_t lo = std::min(anchor_id, id);
-                const int64_t hi = std::max(anchor_id, id);
-                Stmt seen(db_, "SELECT 1 FROM memory_link_judgments "
-                               "WHERE lo_id = ? AND hi_id = ?");
-                seen.bind_int64(1, lo);
-                seen.bind_int64(2, hi);
-                if (seen.step()) { ++report.skipped; continue; }
-
-                candidates.push_back({id, s.col_text(1)});
-            }
-        }
-
-        for (const auto& c : candidates) {
-            std::string rel;
-            try {
-                rel = judge(anchor_text, c.text);
-            } catch (const std::exception& e) {
-                // A model failure is not a verdict: leave the pair unjudged so
-                // a later run asks again, rather than recording "unrelated"
-                // because the endpoint was down.
-                std::cerr << "[memory] link judge failed: " << e.what() << "\n";
-                ++report.skipped;
-                continue;
-            }
-            ++report.judged;
-
-            // Trim: a local model says "related" with a newline more often
-            // than it says it without one.
-            while (!rel.empty() && std::isspace(static_cast<unsigned char>(rel.back())))
-                rel.pop_back();
-            const bool related = !rel.empty() && rel != "none";
-            if (related) {
-                if (link_memories(opt.user_id, anchor_id, c.id, rel, 1.0)) ++report.linked;
-            }
-            // Two memories that cannot both be true: the newer one stands
-            // (memory plan, phase 5). Ids are assigned in write order, so the
-            // larger id is the later claim. supersede() applies the guards —
-            // a tainted claim never retires a clean one, and only a `user`
-            // memory retires a `user` memory — and the link stays, so the
-            // UI can show what replaced what and undo it.
-            if (rel == "contradicts"
-                && supersede(opt.user_id, std::min(anchor_id, c.id), std::max(anchor_id, c.id)))
-                ++report.superseded;
-
-            std::lock_guard<std::mutex> lock(mu_);
-            Stmt s(db_, "INSERT OR REPLACE INTO memory_link_judgments(lo_id, hi_id, related) "
-                        "VALUES(?,?,?)");
-            s.bind_int64(1, std::min(anchor_id, c.id));
-            s.bind_int64(2, std::max(anchor_id, c.id));
-            s.bind_int64(3, related ? 1 : 0);
-            s.step();
-        }
-    }
-    return report;
 }
 
 // The embedding model's vector of a fixed text, kept in meta: if the embedder

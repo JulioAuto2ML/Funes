@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(Funes VERSION 7.26.0 LANGUAGES C CXX)
+project(Funes VERSION 7.27.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -88,7 +88,6 @@ add_library(funes_core STATIC
     src/core/tool_budget.cpp
     src/core/tool_log.cpp
     src/core/result_store.cpp
-    src/core/lang_detect.cpp
     src/core/text_utils.cpp
     src/core/auto_memory.cpp
     src/core/memory_provenance.cpp
