@@ -24,6 +24,7 @@
 #include "maint_cli.h"
 #include "local_socket.h"
 #include "busy_gate.h"
+#include "llm_maintenance.h"
 #include "fact_extraction.h"
 #include "host_collector.h"
 #include "host_events.h"
@@ -318,6 +319,13 @@ int main(int argc, char** argv) {
         db_path = data_dir() + "/memory.db";
     } else {
         db_path = fs::absolute(db_path).string();
+    }
+
+    // run_images.sh's "the model is away until …" marker (llm_maintenance.h).
+    {
+        const std::string m = funes::env("FUNES_LLM_MAINTENANCE_FILE");
+        funes::maintenance::set_path(m.empty() ? data_dir() + "/llm_maintenance.json"
+                                               : fs::absolute(m).string());
     }
 
     // Every process Funes starts — a library script, a shell command, an MCP

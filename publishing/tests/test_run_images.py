@@ -40,6 +40,7 @@ class Env:
         for n in images:
             (imgdir / f"{n}.png").write_bytes(PNG)
         self.pub = pub
+        self.marker = self.dir / "llm_maintenance.json"
 
         self.ctl = self._script("ctl.sh", f'echo "ctl $*" >> {self.log}\n')
         self.comfy = self._script("comfy.py", f"""\
@@ -98,7 +99,8 @@ class Env:
                    COMFY_WAIT_S="10", LLM_WAIT_S="5", GENERATE_TIMEOUT_S="20",
                    RESTORE_VRAM_WAIT_S="3",
                    BACKFILL_CMD="true",   # never reach for a real LLM in a test
-                   LLAMA_PID_DIR=str(self.dir / "no-pids"))   # not this host's
+                   LLAMA_PID_DIR=str(self.dir / "no-pids"),   # not this host's
+                   LLM_MAINTENANCE_FILE=str(self.marker))
         env.update(extra)
         p = subprocess.run(["bash", str(SCRIPT), "ai-pulse"], env=env,
                            capture_output=True, text=True, timeout=60)
@@ -258,6 +260,43 @@ class Swap(unittest.TestCase):
             gone = subprocess.run(["pgrep", "-f", "comfy.py 18999"],
                                   capture_output=True).returncode != 0
         self.assertTrue(gone)
+
+
+class TellsPeople(unittest.TestCase):
+    """The marker Funes reads to answer "back in N minutes" (llm_maintenance.h)."""
+
+    def test_the_marker_is_there_while_the_model_is_away(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            e.generate.write_text(
+                f'#!/usr/bin/env bash\necho "generate" >> {e.log}\n'
+                f'cp {e.marker} {e.dir}/seen.json\n')
+            p, ev = e.run(IMAGE_SECONDS="100", SWAP_OVERHEAD_S="200")
+            seen = json.loads((e.dir / "seen.json").read_text())
+            gone = not e.marker.exists()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(seen["reason"], "newsletter_images")
+        # two images pending: 2 x 100 s + 200 s
+        self.assertEqual(seen["until"] - seen["since"], 400)
+        self.assertTrue(gone, "the marker must go once the model is back")
+
+    def test_the_marker_goes_even_when_the_model_never_comes_back(self):
+        # A marker that outlives the window says "back in 0 minutes" to people
+        # while nothing is bringing the model back; better to fail honestly.
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            e.health = e._script("health_never.sh", "exit 1\n")
+            p, _ = e.run(LLM_WAIT_S="1", RESTORE_ATTEMPTS="1")
+            gone = not e.marker.exists()
+        self.assertEqual(p.returncode, 5)
+        self.assertTrue(gone)
+
+    def test_no_marker_when_the_gpu_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp, images=(1, 2))
+            p, _ = e.run()
+            self.assertFalse(e.marker.exists())
+        self.assertEqual(p.returncode, 0)
 
 
 class TheLock(unittest.TestCase):

@@ -310,3 +310,7 @@ find_program(NODE_BIN node)
 if(NODE_BIN)
     add_test(NAME practice_ui COMMAND ${NODE_BIN} ${CMAKE_SOURCE_DIR}/tests/ui/test_practice.js)
 endif()
+
+add_executable(test_llm_maintenance test_llm_maintenance.cpp)
+target_link_libraries(test_llm_maintenance PRIVATE funes_core)
+add_test(NAME llm_maintenance COMMAND test_llm_maintenance)

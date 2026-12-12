@@ -46,3 +46,7 @@
 # Sunday: no issue. One LinkedIn carousel per edition with the week's leading stories.
 0 13 * * 0 /usr/bin/python3 /home/julio/Funes/publishing/weekly_carousel.py --publication ai-pulse --dir /home/julio/Funes/data/newsletter >> /home/julio/Funes/data/newsletter/carousel_log.txt 2>&1
 30 13 * * 0 /usr/bin/python3 /home/julio/Funes/publishing/weekly_carousel.py --publication ai-pulse-es --dir /home/julio/Funes/data/newsletter >> /home/julio/Funes/data/newsletter/carousel_log.txt 2>&1
+
+# Sunday 04:00: issues, run records, prompts, posts and images older than 30 days
+# move into data/newsletter/archive/<YYYY-MM>.tar (publishing/archive_newsletter.py).
+0 4 * * 0 /usr/bin/python3 /home/julio/Funes/publishing/archive_newsletter.py --dir /home/julio/Funes/data/newsletter >> /home/julio/Funes/data/newsletter/archive_log.txt 2>&1

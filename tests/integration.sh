@@ -320,6 +320,7 @@ NOTIFY_PID=$!
 for i in $(seq 1 50); do [ -S "$NOTIFY_SOCK" ] && break; sleep 0.1; done
 
 SOCK=$(mktemp -u /tmp/funes_it_sock_XXXX.sock)
+MAINT_FILE=$(mktemp -u /tmp/funes_it_maint_XXXX.json)
 echo "— starting funes on :$API_PORT"
 NOTIFY_SOCKET="$NOTIFY_SOCK" \
 WATCHDOG_USEC=2000000 \
@@ -336,6 +337,7 @@ FUNES_SOCKET="$SOCK" \
 FUNES_SCRIPTS_DIR="$(pwd)/scriptlib:$STAGE_LIB" \
 FUNES_STAGING_DIR="$STAGE_DIR" \
 FUNES_SSE_HEARTBEAT_SECONDS=1 \
+FUNES_LLM_MAINTENANCE_FILE="$MAINT_FILE" \
 "$FUNES_BIN" > /tmp/funes_it.log 2>&1 &
 FUNES_PID=$!
 
@@ -519,6 +521,18 @@ check "sse delta events"   "$OUT" 'event: delta'
 check "mock reply arrived" "$OUT" 'MOCK-REPLY'
 check "memories injected"  "$OUT" 'with-memories'
 check "memories event"     "$OUT" 'event: memories'
+
+echo "— chat while the model is lent out (run_images.sh's marker, llm_maintenance.h)"
+printf '{"reason":"newsletter_images","since":%d,"until":%d}' "$(date +%s)" "$(( $(date +%s) + 900 ))" > "$MAINT_FILE"
+OUT=$(curl -s -N -X POST "$BASE/api/chat" \
+      -d '{"message":"hello while away","session":"it-session-away"}')
+check "away: done event"          "$OUT" 'event: done'
+check "away: says why"            "$OUT" 'newsletter images'
+check "away: says when"           "$OUT" '15 minutes'
+check_absent "away: no model run" "$OUT" 'MOCK-REPLY'
+rm -f "$MAINT_FILE"
+OUT=$(curl -s "$BASE/api/history?session=it-session-away")
+check_absent "away: nothing stored" "$OUT" 'hello while away'
 
 echo "— chat (SSE, tool-call round trip)"
 OUT=$(curl -s -N -X POST "$BASE/api/chat" \

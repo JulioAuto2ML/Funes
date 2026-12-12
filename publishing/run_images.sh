@@ -37,6 +37,12 @@
 #   RESTORE_ATTEMPTS   times the model is started before giving up (default 3)
 #   WAIT_SENT_S        how long to wait for the run record (default 3600)
 #   GENERATE_TIMEOUT_S hard ceiling on rendering (default 2400)
+#   LLM_MAINTENANCE_FILE  default <checkout>/data/llm_maintenance.json — while the
+#                      model is away it says until when, and Funes answers people
+#                      "back in N minutes" instead of failing (src/core/llm_maintenance.h)
+#   IMAGE_SECONDS / SWAP_OVERHEAD_S  the estimate written there: per image, and for
+#                      the stop + ComfyUI start + model restart (default 110 / 180,
+#                      from yoda's December runs: 9 images ≈ 19 minutes)
 #
 # Crontab (yoda) — after the newsletter run, before the first LinkedIn slot:
 #   0 11 * * * /home/julio/Funes/publishing/run_images.sh ai-pulse \
@@ -97,6 +103,9 @@ LLM_WAIT_S="${LLM_WAIT_S:-600}"
 WAIT_SENT_S="${WAIT_SENT_S:-3600}"
 POLL_S="${POLL_S:-30}"
 LOCK_FILE="${LOCK_FILE:-/tmp/funes_run_images.lock}"
+LLM_MAINTENANCE_FILE="${LLM_MAINTENANCE_FILE:-$(cd "$SCRIPT_DIR/.." && pwd)/data/llm_maintenance.json}"
+IMAGE_SECONDS="${IMAGE_SECONDS:-110}"
+SWAP_OVERHEAD_S="${SWAP_OVERHEAD_S:-180}"
 
 log() { echo "[$(date -Is)] $*"; }
 
@@ -151,6 +160,21 @@ log "$PENDING image(s) to render"
 
 # ── The window. The trap is armed BEFORE anything is stopped ─────────────────
 COMFY_PID=""
+
+# Written (atomically) just before the model is stopped, removed by restore()
+# whatever happened — a marker left behind would tell people "any minute now"
+# about a model nothing is bringing back. Funes ignores one 30 minutes stale.
+mark_away() {
+    local since until tmp
+    since=$(date +%s)
+    until=$(( since + PENDING * IMAGE_SECONDS + SWAP_OVERHEAD_S ))
+    tmp="$LLM_MAINTENANCE_FILE.tmp.$$"
+    printf '{"reason": "newsletter_images", "since": %d, "until": %d, "model": "%s"}\n' \
+        "$since" "$until" "$LLM_MODEL" > "$tmp" && mv -f "$tmp" "$LLM_MAINTENANCE_FILE" \
+        && log "told Funes the model is away until $(date -d "@$until" +%H:%M)" \
+        || log "could not write $LLM_MAINTENANCE_FILE; Funes will answer with errors meanwhile"
+}
+clear_away() { rm -f "$LLM_MAINTENANCE_FILE"; }
 GEN_PID=""
 
 stop_comfy() {
@@ -217,12 +241,14 @@ restore() {
         done
         if $HEALTH_CMD 2>/dev/null; then break; fi
         if [ "$attempt" -ge "$RESTORE_ATTEMPTS" ]; then
+            clear_away
             log "FAILED: $LLM_MODEL not healthy after $attempt attempt(s) — Funes has no model"
             exit 5
         fi
         log "$LLM_MODEL did not come up; trying again"
         attempt=$(( attempt + 1 ))
     done
+    clear_away
     log "$LLM_MODEL is healthy again (exit $rc)"
     exit "$rc"
 }
@@ -230,6 +256,7 @@ trap restore EXIT
 trap 'exit 130' INT TERM
 
 MODEL_PID="$(cat "$LLAMA_PID_DIR/llama_$LLM_MODEL.pid" 2>/dev/null || true)"
+mark_away
 log "stopping $LLM_MODEL"
 "$LLAMA_CTL" stop "$LLM_MODEL" 9>&-
 

@@ -6,6 +6,7 @@
 #include "api.h"
 #include "practice_api.h"
 #include "../core/guardian.h"
+#include "../core/llm_maintenance.h"
 #include "../core/mcp_pool.h"
 #include "../core/base64.h"
 #include "../core/password.h"
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -698,6 +700,28 @@ void FunesApi::mount(httplib::Server& srv) {
             }
         }
 
+        // The model is away on purpose (run_images.sh lends the GPU to the
+        // image model): say so and when it is back, in the code's words,
+        // instead of a connection error. Nothing is stored — the message was
+        // not handled, and the person is told to send it again.
+        if (const auto away = funes::maintenance::current()) {
+            const bool es = user->locale.rfind("es", 0) == 0;
+            const int64_t now = std::time(nullptr);
+            const std::string reply = funes::maintenance::notice(*away, now, es);
+            std::cerr << "[maintenance] " << user->username << ": model away ("
+                      << away->reason << "), " << funes::maintenance::minutes_left(*away, now)
+                      << " min left — answered without a run\n";
+            res.set_header("Cache-Control", "no-store");
+            res.set_chunked_content_provider("text/event-stream",
+                [reply](size_t, httplib::DataSink& sink) {
+                    sse_write(sink, "delta", {{"text", reply}});
+                    sse_write(sink, "done", {{"text", reply}});
+                    sink.done();
+                    return true;
+                });
+            return;
+        }
+
         AgentConfig cfg = find_agent(agent_name);
         if (cfg.name.empty())
             return json_error(res, 404, "Unknown agent: " + agent_name);
@@ -1347,6 +1371,15 @@ std::string FunesApi::run_local(int64_t user_id, const std::string& agent_name,
             if (emit) emit("delta", {{"text", *reply}});
             return *reply;
         }
+    }
+    if (const auto away = funes::maintenance::current()) {
+        const int64_t now = std::time(nullptr);
+        const std::string reply =
+            funes::maintenance::notice(*away, now, user->locale.rfind("es", 0) == 0);
+        std::cerr << "[maintenance] " << user->username << " (funes.sock): model away ("
+                  << away->reason << ") — answered without a run\n";
+        if (emit) emit("delta", {{"text", reply}});
+        return reply;
     }
     FunesAgent agent(cfg, tools_, memory_, defaults_);
     return agent.run(message, session, user->id, perms, emit, {}, persist);
