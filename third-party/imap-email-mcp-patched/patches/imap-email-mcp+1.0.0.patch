@@ -1,8 +1,8 @@
 diff --git a/node_modules/imap-email-mcp/index.js b/node_modules/imap-email-mcp/index.js
-index 94e9410..85f56d7 100755
+index 94e9410..7ee2d22 100755
 --- a/node_modules/imap-email-mcp/index.js
 +++ b/node_modules/imap-email-mcp/index.js
-@@ -17,8 +17,42 @@ import {
+@@ -17,8 +17,51 @@ import {
  } from '@modelcontextprotocol/sdk/types.js';
  import imaps from 'imap-simple';
  import { simpleParser } from 'mailparser';
@@ -23,7 +23,15 @@ index 94e9410..85f56d7 100755
 +    return u.toString();
 +  } catch { return url; }
 +}
-+function readableBody(parsed) {
++// A click-tracking redirect is ~1 KB of opaque token (Zonaprop's real mail:
++// 25 of them were 24.5 KB of a 26 KB body; the listings were 1.7 KB). Past
++// LONG_URL it is named by its host, unless the caller asks for full_links.
++const LONG_URL = 200;
++function shorten(url) {
++  if (url.length <= LONG_URL) return url;
++  try { return `<link: ${new URL(url).host}>`; } catch { return '<link>'; }
++}
++function readableBody(parsed, fullLinks = false) {
 +  const raw = parsed.html
 +    ? htmlToText(parsed.html, {
 +        wordwrap: false,
@@ -36,7 +44,8 @@ index 94e9410..85f56d7 100755
 +      })
 +    : (parsed.text || '');
 +  return raw
-+    .replace(/https?:\/\/[^\s<>\]]+/g, untrack)
++    .replace(/https?:\/\/[^\s<>\]]+/g, u => (fullLinks ? untrack(u) : shorten(untrack(u))))
++    .replace(/<(<link[^>]*>)>/g, '$1')
 +    .replace(/[ \t\u00a0]+\n/g, '\n')
 +    .replace(/\n{3,}/g, '\n\n')
 +    .trim();
@@ -45,7 +54,7 @@ index 94e9410..85f56d7 100755
  // Configuration from environment variables
  const IMAP_CONFIG = {
    imap: {
-@@ -117,7 +151,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
+@@ -117,7 +160,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
        },
        {
          name: 'get_email',
@@ -54,7 +63,7 @@ index 94e9410..85f56d7 100755
          inputSchema: {
            type: 'object',
            properties: {
-@@ -129,6 +163,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
+@@ -129,6 +172,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                type: 'string',
                description: 'Folder name (default: INBOX)',
                default: 'INBOX'
@@ -63,10 +72,15 @@ index 94e9410..85f56d7 100755
 +              type: 'boolean',
 +              description: 'Also return the raw HTML (large; rarely needed)',
 +              default: false
++            },
++            full_links: {
++              type: 'boolean',
++              description: 'Keep long tracking/redirect links in full instead of naming their host (large)',
++              default: false
              }
            },
            required: ['uid']
-@@ -332,32 +371,29 @@ async function connectIMAP() {
+@@ -332,32 +385,29 @@ async function connectIMAP() {
    return await imaps.connect(IMAP_CONFIG);
  }
  
@@ -116,7 +130,7 @@ index 94e9410..85f56d7 100755
  }
  
  // Tool handlers
-@@ -372,12 +408,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
+@@ -372,12 +422,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
            const boxes = await connection.getBoxes();
            const folders = [];
  
@@ -132,7 +146,7 @@ index 94e9410..85f56d7 100755
                }
              }
            }
-@@ -461,8 +497,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
+@@ -461,8 +511,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                  cc: parsed.cc?.text,
                  subject: parsed.subject,
                  date: parsed.date,
@@ -140,7 +154,7 @@ index 94e9410..85f56d7 100755
 -                html: parsed.html,
 +                // Funes: readable text, not raw HTML (readableBody); the HTML
 +                // only when asked for.
-+                text: readableBody(parsed),
++                text: readableBody(parsed, !!args.full_links),
 +                ...(args.include_html ? { html: parsed.html } : {}),
                  attachments: parsed.attachments?.map(a => ({
                    filename: a.filename,

@@ -68,6 +68,9 @@ system_prompt: |
   When asked for information inside an email (listings, prices, dates,
   amounts), answer with exactly that, extracted as a list — one line per
   item with its key fields and link — not a summary of the email.
+  Copy a link only as it appears in the email. A long tracking link shows
+  as `<link: host>`: say "link in the email" for it — never write or rebuild
+  a URL yourself.
 
   Method: search before assuming an email doesn't exist — Gmail's inbox is
   large. When asked to reply or write to someone, always leave the result as
