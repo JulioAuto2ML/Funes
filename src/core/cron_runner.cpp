@@ -47,25 +47,16 @@ void bound_preview(std::string& s) {
 // Runs an agent-kind job in-process — the same call delegate_to_agent makes
 // (src/core/tools/delegation.cpp), no HTTP hop.
 //
-// Persist::TurnsOnly, which is the middle of the three and deliberately so.
-// The turns are kept: there is no orchestrator here to relay the answer to,
-// so the job's own session is the only full record of what a run did, and
-// cron_jobs.last_output holds a 4000-byte preview of the *last* run only —
-// no help the morning after a failure two runs ago.
+// Persist::None since 7.29: a scheduled run stores no conversation and no
+// memory. Until then it kept its turns (TurnsOnly) as the per-run record of a
+// failed job, but on yoda that was 295 of 526 sessions and nobody read them;
+// what a run did is in cron_jobs.last_output (the last run), list_jobs, the
+// journal's [tool] lines, and an incident when it failed (probes.h).
 //
-// What is dropped is the auto-memory. It phrases every exchange as
-// `User said: "<the job's task>" — I replied: "..."`, and the scheduler is
-// not the user: one on the deployment recorded the job-runner preamble
-// verbatim, as if the person had typed "[You are running as a scheduled
-// job...]". Those are not merely clutter — they are recalled. Two of them had
-// been injected into real conversations 13 and 15 times, presenting the
-// scheduler talking to itself as something the person had said.
-//
-// They also did not accumulate one per firing, which is why this took a while
-// to notice: remember() inserts under UNIQUE(user_id, agent, text), so a job
-// whose reply is word-for-word last week's dedupes away silently. The count
-// grows only when the model words itself differently — irregular and bounded,
-// not linear, and easy to mistake for nothing happening.
+// The auto-memory was dropped earlier (5.x) for a worse reason than clutter:
+// it phrased every exchange as `User said: "<the job's task>" — I replied:
+// "..."`, and those were recalled into real conversations as things the
+// person had said.
 //
 // Hyphen, not the colon a "cron:<id>" reads more naturally with: session ids
 // reach the HTTP API's /api/history and /api/chat routes (FunesApi::
@@ -118,7 +109,7 @@ std::pair<bool, std::string> run_agent_job(const MemoryStore::CronJob& job,
         // publishes do not wait for a person who is not there.
         sub.set_scheduled();
         std::string out = sub.run(task, session, job.user_id, perms,
-                                  nullptr, {}, Persist::TurnsOnly);
+                                  nullptr, {}, Persist::None);
         const bool ok = !funes::is_run_failure(out);
         bound_preview(out);
         return {ok, out};

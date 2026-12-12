@@ -595,54 +595,49 @@ check "cron flow completed"    "$OUT" 'MOCK-CRON-DONE'
 
 JOB_ID=$(echo "$OUT" | grep -o 'Scheduled job #[0-9]*' | grep -o '[0-9]*' | head -1)
 
-# A scheduled run is a transcript nobody held, so it is kept but hidden: the
-# conversation list must not show it, and ?cron=1 must be how you get to it.
-# On the deployment these were 18% of the list and were being deleted by hand.
-OUT=$(curl -s "$BASE/api/sessions")
-check_absent "cron session hidden from the conversation list" "$OUT" "\"cron-$JOB_ID-"
-
+# A scheduled run stores no conversation (Persist::None, 7.29): on yoda the
+# cron-* sessions were 295 of 526 and nobody read them. What a run did is in
+# cron_jobs.last_output, list_jobs and the journal.
 OUT=$(curl -s "$BASE/api/sessions?cron=1")
-# Each firing gets its own session, "cron-<id>-<epoch>", so tool budgets don't
-# carry over between runs — match the prefix, then recover the full name for
-# the history lookups below.
-check "cron job got its own session" "$OUT" "\"cron-$JOB_ID-"
-CRON_SESSION=$(echo "$OUT" | grep -o "cron-$JOB_ID-[0-9]*" | head -1)
+check_absent "cron run stored no session" "$OUT" "\"cron-$JOB_ID-"
 
-# Persist::TurnsOnly (see core/cron_runner.cpp): the turns are kept, because
-# they are the only per-run record a failed job leaves behind.
-OUT=$(curl -s "$BASE/api/history?session=$CRON_SESSION")
-check "cron job session has its task"   "$OUT" 'cron-target-task'
-check "cron job session has its answer" "$OUT" 'MOCK-CRON-CHILD-REPLY'
-
-# ...and the other half of TurnsOnly: no auto-memory. The one it used to write
-# was phrased `User said: "[You are running as a scheduled job...]"` — a
-# sentence the person never said, which then got recalled into their real
-# conversations as though they had.
+# ...and no auto-memory either. The one it used to write was phrased
+# `User said: "[You are running as a scheduled job...]"` — a sentence the
+# person never said, recalled into their real conversations as though they had.
 OUT=$(curl -s "$BASE/api/memories?limit=200")
 check_absent "cron run wrote no auto-memory" "$OUT" 'You are running as a scheduled job'
 check_absent "cron reply is not in memory"   "$OUT" 'MOCK-CRON-CHILD-REPLY'
+OUT=$(curl -s "$BASE/api/jobs")
+check "the run's answer is kept on the job" "$OUT" 'MOCK-CRON-CHILD-REPLY'
 
 # The cleanup command for databases that predate the change. Run against this
-# database it must find nothing — which is the assertion that new runs are
-# already clean, and that a --dry-run on a clean database is a no-op rather
-# than an error.
+# database it must find nothing.
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-cleanup 2>&1)
 check "cron-cleanup finds no auto-memories"  "$OUT" '0 auto-memories'
-check "cron-cleanup reports the transcript"  "$OUT" 'keeping 1 scheduled-run session'
-# Reporting without --apply is the safety property worth asserting, not a
-# formatting detail: the command is destructive and has no undo.
+check "cron-cleanup finds no transcripts"    "$OUT" 'keeping 0 scheduled-run session'
 check "cron-cleanup defaults to a dry run"   "$OUT" 'Dry run'
-OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-cleanup --drop-sessions 2>&1)
-check "drop-sessions is still a dry run"     "$OUT" 'Dry run'
-check "drop-sessions counts the transcript"  "$OUT" '1 scheduled-run session'
-OUT=$(curl -s "$BASE/api/sessions?cron=1")
-check "dry run deleted nothing"              "$OUT" "\"cron-$JOB_ID-"
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-cleanup --user nosuchuser 2>&1)
 check "cron-cleanup rejects unknown user"    "$OUT" 'No such user'
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-cleanup --bogus 2>&1)
 check "cron-cleanup rejects unknown option"  "$OUT" 'Unknown option'
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-cleanup --user 2>&1)
 check "cron-cleanup rejects a missing value" "$OUT" 'Missing value'
+
+echo "— session-cleanup: conversations by name prefix, dry run first"
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" session-cleanup --prefix it-session-overflow 2>&1)
+check "session-cleanup lists the match"      "$OUT" 'it-session-overflow'
+check "session-cleanup defaults to dry run"  "$OUT" 'Dry run'
+OUT=$(curl -s "$BASE/api/sessions")
+check "dry run kept the session"             "$OUT" 'it-session-overflow'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" session-cleanup --prefix it-session-overflow --apply 2>&1)
+check "session-cleanup applied"              "$OUT" 'Removed 1 session'
+OUT=$(curl -s "$BASE/api/sessions")
+check_absent "the session is gone"           "$OUT" 'it-session-overflow'
+check "other sessions stay"                  "$OUT" 'it-session-delegate'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" session-cleanup --apply 2>&1)
+check "session-cleanup needs a prefix"       "$OUT" 'at least one --prefix'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" session-cleanup --prefix "" --apply 2>&1)
+check "an empty prefix is refused"           "$OUT" 'at least one --prefix'
 
 echo "— argv: nothing unrecognised may start the server"
 # The trap this closes: `funes --version` was not a subcommand, so it fell

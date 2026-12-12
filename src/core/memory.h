@@ -490,6 +490,12 @@ public:
     // The auto-memories are always what this removes; sessions only if asked.
     CronCleanup cleanup_cron_history(const CronCleanupOptions& opt);
 
+    // Sessions whose name starts with `prefix`, for `funes session-cleanup`.
+    // user_id < 0 means every account (the CLI is the admin path). The match
+    // is substr(), not LIKE: '_' in "whatsapp_" would be a wildcard.
+    struct SessionRef { int64_t user_id = 0; std::string session; int64_t turns = 0; };
+    std::vector<SessionRef> sessions_with_prefix(int64_t user_id, const std::string& prefix);
+
     // ── Cron jobs (scheduled recurring work) ──────────────────────────────────
     // See core/cron_schedule.h for the expression syntax and core/cron_runner.h
     // for what actually executes a due job. This class only owns the table.

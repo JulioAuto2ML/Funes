@@ -372,13 +372,15 @@ consolidates near-duplicates and prunes stale never-recalled `auto` memories
 and merging only ever happens within one account's pool.
 
 What a run *writes* is three-valued, not a bool: `FunesAgent::run` takes a
-`Persist` of `Full` (a person talking), `TurnsOnly` (a scheduled job — keep the
-transcript, write no auto-memory) or `None` (a delegated sub-agent call). The
-middle one exists because a cron firing used to store `User said: "<the job's
-task>" — I replied: "..."`, and those got recalled into real conversations as
-things the person had said. Scheduled sessions (`cron-<id>-<epoch>`) are hidden
-from `list_sessions` unless asked for; `funes cron-cleanup` removes what an
-older database already holds.
+`Persist` of `Full` (a person talking), `TurnsOnly` (keep the transcript, write
+no auto-memory — `funes ask` with piped input, text the person did not write)
+or `None` (a delegated sub-agent call, and since 7.29 a scheduled job). A cron
+firing used to store `User said: "<the job's task>" — I replied: "..."`, recalled
+into real conversations as things the person had said; then it kept only its
+turns, which were 295 of yoda's 526 sessions and read by nobody — what a run did
+is in `cron_jobs.last_output`, `list_jobs` and the journal. `funes cron-cleanup
+--drop-sessions` and `funes session-cleanup --prefix <p>` (dry run unless
+`--apply`) remove what an older database already holds.
 
 As of 7.1 a memory also records where it came from (`origin`, `tainted`;
 `src/core/memory_provenance.h`). The agent loop keeps a `RunProvenance` on the

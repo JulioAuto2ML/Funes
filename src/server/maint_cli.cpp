@@ -3,6 +3,7 @@
 // =============================================================================
 
 #include "maint_cli.h"
+#include <algorithm>
 #include "../core/agent_config.h"
 #include "../core/cron_schedule.h"
 #include "../core/funes_config.h"
@@ -31,7 +32,7 @@
 namespace funes {
 namespace {
 
-const char* const COMMANDS[] = {"cron-cleanup", "cron-schedule", "memory-migrate", "script-run",
+const char* const COMMANDS[] = {"cron-cleanup", "session-cleanup", "cron-schedule", "memory-migrate", "script-run",
                                "script-learn", "mcp-probe", "machine-probe"};
 
 void usage() {
@@ -47,6 +48,12 @@ void usage() {
         "                   default: they are already hidden from the\n"
         "                   conversation list, and they are the only record\n"
         "                   of what a run older than the last one did.\n"
+        "\n"
+        "  funes session-cleanup --prefix <p> [--prefix <p>...] [--user <username>] [--apply]\n"
+        "\n"
+        "Deletes whole conversations (turns, summary, stored results) whose name\n"
+        "starts with one of the prefixes — test runs, old `ask-` one-shots,\n"
+        "`cron-` transcripts. Lists them without deleting unless --apply.\n"
         "\n"
         "  funes cron-schedule <job-id> \"<m h dom mon dow>\"\n"
         "\n"
@@ -155,6 +162,55 @@ int cmd_cron_cleanup(const std::string& db_path, const std::vector<std::string>&
 
     if (opt.dry_run)
         std::cout << "\nDry run — nothing was deleted. Re-run with --apply.\n";
+    return 0;
+}
+
+// Conversations by name prefix. A prefix, never a pattern, and at least one:
+// "delete everything" is not something to reach by forgetting an argument.
+int cmd_session_cleanup(const std::string& db_path, const std::vector<std::string>& args) {
+    std::vector<std::string> prefixes;
+    std::string username;
+    bool apply = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--apply")   { apply = true;  continue; }
+        if (args[i] == "--dry-run") { apply = false; continue; }
+        if (args[i] == "--prefix" || args[i] == "--user") {
+            if (i + 1 >= args.size()) { std::cerr << "Missing value for " << args[i] << "\n"; return 2; }
+            (args[i] == "--prefix" ? prefixes.emplace_back(args[i + 1]) : username = args[i + 1]);
+            ++i;
+            continue;
+        }
+        std::cerr << "Unknown option: " << args[i] << "\n";
+        usage();
+        return 2;
+    }
+    prefixes.erase(std::remove(prefixes.begin(), prefixes.end(), std::string()), prefixes.end());
+    if (prefixes.empty()) {
+        std::cerr << "Give at least one --prefix (an empty one would match every conversation).\n";
+        return 2;
+    }
+    int64_t user_id = -1;
+    if (!username.empty()) {
+        UserStore users(db_path);
+        auto user = users.find_by_username(username);
+        if (!user) { std::cerr << "No such user: " << username << "\n"; return 1; }
+        user_id = user->id;
+    }
+
+    MemoryStore memory(db_path, nullptr);
+    int64_t sessions = 0, turns = 0;
+    for (const auto& prefix : prefixes) {
+        for (const auto& r : memory.sessions_with_prefix(user_id, prefix)) {
+            std::cout << "  " << (apply ? "removing " : "would remove ") << r.session
+                      << " (user " << r.user_id << ", " << r.turns << " turns)\n";
+            if (apply) memory.delete_session(r.user_id, r.session);
+            ++sessions;
+            turns += r.turns;
+        }
+    }
+    std::cout << (apply ? "Removed " : "Would remove ") << sessions
+              << (sessions == 1 ? " session" : " sessions") << " (" << turns << " turns).\n";
+    if (!apply) std::cout << "\nDry run — nothing was deleted. Re-run with --apply.\n";
     return 0;
 }
 
@@ -536,6 +592,7 @@ int run_maint_cli(int argc, char** argv, const std::string& db_path,
     try {
         if (cmd == "cron-cleanup")  return cmd_cron_cleanup(db_path, args);
         if (cmd == "cron-schedule") return cmd_cron_schedule(db_path, args);
+        if (cmd == "session-cleanup") return cmd_session_cleanup(db_path, args);
         if (cmd == "memory-migrate") return cmd_memory_migrate(db_path, args);
         if (cmd == "script-run") return cmd_script_run(db_path, scripts_dir, workspace_dir, args);
         if (cmd == "script-learn") return cmd_script_learn(db_path, scripts_dir, workspace_dir, args);

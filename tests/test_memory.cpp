@@ -236,6 +236,25 @@ int test_embedder_change_rebuilds_index() {
     return 0;
 }
 
+// funes session-cleanup's lookup. A prefix, compared literally: '_' in
+// "whatsapp_" is a LIKE wildcard and would take "whatsappX…" with it.
+int test_sessions_with_prefix() {
+    MemoryStore store(temp_db("prefix"), nullptr);
+    store.append_turn(U1, "whatsapp_123", "funes", "user", "a real chat");
+    store.append_turn(U1, "whatsappX9", "funes", "user", "not a match");
+    store.append_turn(U1, "ask-1-2", "funes", "user", "q");
+    store.append_turn(U1, "ask-1-2", "funes", "assistant", "a");
+    store.append_turn(2, "ask-9-9", "funes", "user", "other account");
+
+    auto w = store.sessions_with_prefix(U1, "whatsapp_");
+    CHECK(w.size() == 1 && w[0].session == "whatsapp_123");
+    auto a = store.sessions_with_prefix(U1, "ask-");
+    CHECK(a.size() == 1 && a[0].turns == 2);
+    CHECK(store.sessions_with_prefix(-1, "ask-").size() == 2);   // every account
+    CHECK(store.sessions_with_prefix(-1, "").empty());           // never "all"
+    return 0;
+}
+
 int test_turns() {
     MemoryStore store(temp_db("turns"), nullptr);
 
@@ -666,6 +685,7 @@ int main() {
     rc |= test_consolidation_scoping();
     rc |= test_backfill_drains();
     rc |= test_cron_sessions_and_cleanup();
+    rc |= test_sessions_with_prefix();
     if (rc == 0) std::cout << "test_memory: all tests passed\n";
     return rc;
 }

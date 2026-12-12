@@ -196,8 +196,8 @@ because the two things it used to gate together are wanted separately:
 | Mode | Session turns | Auto-memory | Used by |
 |---|---|---|---|
 | `Full` | yes | yes | a person talking -- `/api/chat` |
-| `TurnsOnly` | yes | **no** | scheduled runs -- `cron_runner.cpp` |
-| `None` | no | no | delegated sub-agent calls -- `delegation.cpp` |
+| `TurnsOnly` | yes | **no** | `funes ask` with piped input -- `local_socket.cpp` (scheduled runs until 7.29) |
+| `None` | no | no | delegated sub-agent calls -- `delegation.cpp`; scheduled runs -- `cron_runner.cpp` (7.29) |
 
 The middle one is why the split exists. A cron firing used to persist exactly
 like a conversation, which meant it also wrote an auto-memory phrased

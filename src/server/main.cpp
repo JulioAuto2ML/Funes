@@ -220,6 +220,7 @@ void print_usage(std::ostream& out) {
            "  uid-map  uid-unmap   (who a local connection to funes.sock is)\n\n"
            "Maintenance:\n"
            "  cron-cleanup                remove pre-4.1 scheduled-run leftovers\n"
+           "  session-cleanup             delete conversations by name prefix (dry run first)\n"
            "  cron-schedule <id> \"<expr>\" change when a scheduled job fires\n"
            "  memory-migrate              queue stored exchange logs for fact extraction\n"
            "  script-run                  run a library script as run_script would (sandboxed)\n"

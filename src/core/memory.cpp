@@ -1642,6 +1642,23 @@ MemoryStore::CronCleanup MemoryStore::cleanup_cron_history(const CronCleanupOpti
     return report;
 }
 
+std::vector<MemoryStore::SessionRef>
+MemoryStore::sessions_with_prefix(int64_t user_id, const std::string& prefix) {
+    std::vector<SessionRef> out;
+    if (prefix.empty()) return out;   // never "every session"
+    std::lock_guard<std::mutex> lock(mu_);
+    std::string sql = "SELECT user_id, session, COUNT(*) FROM turns "
+                      "WHERE substr(session, 1, ?) = ?";
+    if (user_id >= 0) sql += " AND user_id = ?";
+    sql += " GROUP BY user_id, session ORDER BY user_id, session";
+    Stmt s(db_, sql.c_str());
+    s.bind_int64(1, static_cast<int64_t>(prefix.size()));
+    s.bind_text(2, prefix);
+    if (user_id >= 0) s.bind_int64(3, user_id);
+    while (s.step()) out.push_back({s.col_int64(0), s.col_text(1), s.col_int64(2)});
+    return out;
+}
+
 int64_t MemoryStore::delete_session(int64_t user_id, const std::string& session) {
     if (user_id <= 0 || session.empty()) return 0;
     std::lock_guard<std::mutex> lock(mu_);

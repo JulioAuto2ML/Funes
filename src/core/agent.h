@@ -107,7 +107,7 @@ struct AgentDefaults {
 // What a run leaves behind in the database. See FunesAgent::run.
 enum class Persist {
     None,       // nothing — a delegated sub-agent call
-    TurnsOnly,  // session history, but no auto-memory — a scheduled job
+    TurnsOnly,  // session history, but no auto-memory — `funes ask` with piped input
     Full        // history and auto-memory — a person talking
 };
 
@@ -129,15 +129,14 @@ public:
     //
     //   Full      — a real conversation. Session history, the rolling summary
     //               and the auto-memory write.
-    //   TurnsOnly — a transcript worth keeping, authored by nobody. Scheduled
-    //               runs: the turns are the post-mortem record, but the
-    //               auto-memory would say `User said: "<the job's task>"`,
-    //               and the scheduler is not the user. Those memories get
-    //               recalled into real conversations as things the person
-    //               said, which is the actual harm — the clutter is secondary.
+    //   TurnsOnly — a transcript worth keeping whose text the person did not
+    //               write: `journalctl … | funes ask` (local_socket.cpp). An
+    //               auto-memory would say `User said: "<the log>"`.
     //   None      — delegated sub-agent calls (src/core/tools/delegation.cpp):
     //               the task/answer isn't a turn in the visible conversation,
-    //               and the orchestrating call persists its own.
+    //               and the orchestrating call persists its own. And, since
+    //               7.29, scheduled runs (cron_runner.cpp): nobody read their
+    //               transcripts, which were most of the conversation table.
     //
     // The specialist's own recall/remember tool calls are unaffected by all
     // three — an agent that deliberately stores something still does.
