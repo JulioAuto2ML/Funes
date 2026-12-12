@@ -4,7 +4,12 @@ model: default
 tool_choice: auto
 tools: [remember, recall, list_jobs, web_search, web_fetch, compress_context, read_file, write_file, list_files, delegate_to_agent, read_result, host_changes, machine_recall, notify_user, incidents, fix_incident]
 max_steps: 8
-context_limit: 8192
+# 16K since 7.31. With 8K, an email's list and two web pages did not fit at
+# once (2026-12-12): the list was trimmed, and the answer priced flats that
+# were in no email. yoda's llama-server already allocates 32K for the one
+# slot, so this costs prompt time, not VRAM. It also sets how long a
+# specialist's answer to funes may be (core/answer_size.h): ~8 KB.
+context_limit: 16384
 # The orchestrator answers or delegates; researching at length is what
 # `researcher` is for. When both delegations failed on 2026-07-31 it fell back
 # to searching itself, made 7 of its 8 permitted calls and still concluded

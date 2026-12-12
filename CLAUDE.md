@@ -160,7 +160,9 @@ list with incident context):
    the run's oldest tool results, call arguments and prose are trimmed so the
    prompt fits `context_limit` minus the reply's share; a backend's
    context-overflow refusal gets one trim-harder retry instead of killing the
-   run (curator's ES issue, 2026-10-30).
+   run (curator's ES issue, 2026-10-30). A `delegate_to_agent` result is the
+   last tool result shortened, after every page (7.31): on 2026-12-12 funes
+   lost an email's list to the pages it read to price it.
 10. **Effects gate** (`effects.h`, `proposals.h`, 7.11) — a `host` or
    `external` call (script manifest `effects:`, an MCP server's `effects:`
    map, built-ins listed in `builtin_effect`; absent = external) in a run that

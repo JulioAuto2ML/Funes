@@ -60,6 +60,15 @@ std::set<size_t> newest_per_tool(const std::vector<ChatMessage>& history) {
     return newest;
 }
 
+// A specialist's answer (delegation.cpp) is what the run is about — the list
+// from an email, the result of a lookup — and the pages read after it are
+// background to it. Shortened only once every other tool result has been. On
+// 2026-12-12 funes lost the Zonaprop list to the pages it fetched to price it,
+// and priced flats that were in no email.
+bool kept_last(const ChatMessage& m) {
+    return m.role == "tool" && m.name == "delegate_to_agent";
+}
+
 }  // namespace
 
 TrimOutcome trim_to_fit(std::vector<ChatMessage>& history, int budget_tokens,
@@ -87,11 +96,12 @@ TrimOutcome trim_to_fit(std::vector<ChatMessage>& history, int budget_tokens,
         if (fits()) return out;
     }
     const std::set<size_t> newest = newest_per_tool(history);
-    auto shrink_results = [&](bool newest_too) {
+    auto shrink_results = [&](bool newest_too, bool kept_too = false) {
         for (size_t i = 0; i < tail; ++i) {
             auto& m = history[i];
             if (m.role != "tool" || m.content.size() < kMinShrinkable) continue;
             if (!newest_too && newest.count(i)) continue;
+            if (kept_last(m) != kept_too) continue;
             shorten(m.content);
             ++out.tool_results;
             if (fits()) return true;
@@ -126,7 +136,8 @@ TrimOutcome trim_to_fit(std::vector<ChatMessage>& history, int budget_tokens,
         return false;
     };
     if (shrink_results(false) || shrink_calls(false) ||
-        shrink_results(true)  || shrink_calls(true))
+        shrink_results(true)  || shrink_calls(true) ||
+        shrink_results(true, /*kept_too=*/true))
         return out;
     for (size_t i = 0; i < tail; ++i) {
         auto& m = history[i];

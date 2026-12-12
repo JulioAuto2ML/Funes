@@ -217,6 +217,38 @@ int test_reported_prompt_tokens_are_parsed() {
     return 0;
 }
 
+// 2026-12-12: funes delegated the email to gmail-assistant, then searched the
+// web itself. Every result was the newest of its tool, so the newest-per-tool
+// rule protected none of them over the others and the oldest — the list from
+// the email, the one thing the answer was about — went first. funes then
+// listed flats on Av. Cabildo that were in no email. A specialist's answer is
+// now the last tool result shortened, after every page.
+int test_delegated_answer_outlasts_pages() {
+    auto result = [](const std::string& id, const std::string& tool, char c, size_t n) {
+        ChatMessage m = tool_result(id, big(c, n));
+        m.name = tool;
+        return m;
+    };
+    std::vector<ChatMessage> h = {
+        msg("system", "sys"),
+        msg("user", "task"),
+        assistant_call("c1", "delegate_to_agent", {{"agent", "gmail-assistant"}}),
+        result("c1", "delegate_to_agent", 'd', 4000),     // the email's list
+        assistant_call("c2", "web_search", {{"query", "precio m2"}}),
+        result("c2", "web_search", 'w', 6000),
+        assistant_call("c3", "web_fetch", {{"url", "https://example.com"}}),
+        result("c3", "web_fetch", 'f', 8000),
+        assistant_call("c4", "read_result", {{"id", 1}}),  // step in progress
+        result("c4", "read_result", 'r', 8000),
+    };
+    const auto out = trim_to_fit(h, 3400);
+    CHECK(out.fits);
+    CHECK(h[3].content.size() == 4000);      // the specialist's answer, whole
+    CHECK(h[5].content.size() < 2000);       // pages went instead
+    CHECK(h[7].content.size() < 2000);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_under_budget_is_untouched();
@@ -226,6 +258,7 @@ int main() {
     rc |= test_old_images_are_dropped();
     rc |= test_overhead_counts_against_the_budget();
     rc |= test_newest_result_of_each_tool_goes_last();
+    rc |= test_delegated_answer_outlasts_pages();
     rc |= test_recognises_context_overflow_errors();
     rc |= test_reported_prompt_tokens_are_parsed();
     if (rc == 0) std::cout << "context_budget: all tests passed\n";

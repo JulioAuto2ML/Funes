@@ -23,7 +23,10 @@
 //
 // Steps 2 and 3 first skip the newest result and the newest call of each tool
 // and take those last: curator's latest harvest pool is older than the pages
-// it read afterwards, and it is the pool the issue is published from.
+// it read afterwards, and it is the pool the issue is published from. A
+// delegate_to_agent result goes after all of them (7.31): a specialist's answer
+// is what the run is about, and on 2026-12-12 funes lost an email's list to the
+// pages it read to price it, then priced flats that were in no email.
 //
 // Never touched: system messages, user messages (the task and any nudge), and
 // everything from the latest assistant message on — the step the model is in
