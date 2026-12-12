@@ -25,7 +25,7 @@ hop, no protocol overhead.
 | `classify_decision` | `classify_decision.cpp` | Reflex/Jev-style typed decision: probability per option from the model already loaded for chat, via `LLMClient::label_probs` — no free-text generation, two option orderings averaged to cancel position bias. |
 | `read_result` | `result_tools.cpp` | Reads a windowed portion of a large stored tool result. |
 | `list_tools` | `introspection.cpp` | Lists every registered tool with its description. |
-| `delegate_to_agent` | `delegation.cpp` | Hands a task to a specialist agent. Self-delegation refused, depth-2 cap. |
+| `delegate_to_agent` | `delegation.cpp` | Hands a task to a specialist agent. Self-delegation refused, depth-2 cap. The answer is limited to what fits the caller's window (`answer_size.h`) and comes back inline. |
 
 ### src/julio tools
 

@@ -14,14 +14,16 @@
 // below is defense in depth in case a future custom agent (built via
 // agent-builder) is ever given this tool too.
 //
-// Delegation by reference comes for free from the result store: the sub-agent
-// runs in the *caller's* session, and its answer is an ordinary ToolResult, so
-// a large one crosses the same kInlineLimit threshold as any other tool output
-// (run_loop, core/result_store.h) and the orchestrator gets a preview plus a
-// result_id it can dereference with read_result. Nothing to plumb here.
+// The answer comes back inline, whole: the specialist's run is limited to what
+// fits in the caller's window (core/answer_size.h), so the tool is registered
+// inline_result. Until 7.30 a long answer was stored like any other big tool
+// output and the caller paged through it with read_result — and in an 8K
+// window the context budget dropped each page before the next, so funes
+// relayed a comparison it had only seen in pieces, inventing the rest.
 
 #include "../agent.h"
 #include "../agent_roster.h"
+#include "../answer_size.h"
 #include "../tools.h"
 #include "../run_outcome.h"
 #include <iostream>
@@ -86,6 +88,13 @@ ToolResult delegate_handler(ToolRegistry& reg, MemoryStore& memory, const AgentD
     } depth_guard;
     ++g_delegation_depth;
 
+    // The answer has to fit whole in the caller's window (core/answer_size.h):
+    // the specialist is told how much room there is, and its run enforces it.
+    const AgentConfig caller = find_agent(ctx.agent);
+    target.answer_limit = funes::delegated_answer_limit(
+        caller.name.empty() ? AgentConfig{}.context_limit : caller.context_limit);
+    const std::string briefed_task = task + funes::answer_size_brief(target.answer_limit);
+
     try {
         FunesAgent sub(target, reg, memory, defaults);
         // What the caller has read and whether it is a scheduled job carry
@@ -98,7 +107,7 @@ ToolResult delegate_handler(ToolRegistry& reg, MemoryStore& memory, const AgentD
         // The specialist runs as the delegating user: it shares the caller's
         // session, so its recall/remember and any result it stores have to
         // land in the same pool the caller will read them back from.
-        std::string result = sub.run(task, ctx.session, ctx.user_id, ctx.permissions,
+        std::string result = sub.run(briefed_task, ctx.session, ctx.user_id, ctx.permissions,
                                      nullptr, {}, Persist::None);
         const bool failed = funes::is_run_failure(result);
         std::cerr << "[delegate] " << ctx.agent << " → " << agent_name
@@ -130,8 +139,8 @@ void register_delegation_tool(ToolRegistry& reg, MemoryStore& memory, const Agen
         "Hand a task to a specialist agent and get back its final answer. Use this instead of "
         "telling the user to switch agents themselves — you stay in the conversation and relay "
         "the result in your own voice. The specialist's own steps aren't shown to the user, so "
-        "briefly mention what you had it do if it's not obvious from your answer. A long answer "
-        "comes back as a preview with a result_id — call read_result with it to read the rest.",
+        "briefly mention what you had it do if it's not obvious from your answer. The answer "
+        "comes back whole; the specialist is told to keep it short enough to relay.",
         {
             {"type", "object"},
             {"properties", {
@@ -144,6 +153,8 @@ void register_delegation_tool(ToolRegistry& reg, MemoryStore& memory, const Agen
         },
         [&reg, &memory, &defaults, find_agent, list_agent_names](const json& args, const ToolContext& ctx) {
             return delegate_handler(reg, memory, defaults, find_agent, list_agent_names, args, ctx);
-        }
+        },
+        // Bounded by answer_size.h, so never stored and previewed (see header).
+        /*inline_result=*/true
     });
 }

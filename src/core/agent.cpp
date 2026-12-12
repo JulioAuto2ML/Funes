@@ -12,6 +12,7 @@
 #include "mcp_http_client.h"
 #include "users.h"   // funes::language_name
 #include "answer_schema.h"
+#include "answer_size.h"
 #include "completion_contract.h"
 #include "context_budget.h"
 #include "mcp_sse_client.h"
@@ -813,6 +814,8 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
         }
         const std::string err = schema_error(text);
         if (!err.empty()) return funes::schema_failure(err, text);
+        if (funes::answer_too_long(text, cfg_.answer_limit))
+            return funes::answer_size_failure(text.size(), cfg_.answer_limit);
         return text;
     };
 
@@ -1118,7 +1121,34 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
                 // when the model fenced it or prefixed a sentence.
                 json value;
                 funes::extract_answer_json(answer, value);
-                return funes::dump_safe(value);
+                answer = funes::dump_safe(value);
+            }
+
+            // A delegated answer has to fit the caller's window whole (core/
+            // answer_size.h). Same budget and the same last-step extension as
+            // the schema nudge: the model tried to finish, and gets to rewrite.
+            if (funes::answer_too_long(answer, cfg_.answer_limit)) {
+                if (nudges_used++ < nudge_budget) {
+                    ChatMessage asst;
+                    asst.role    = "assistant";
+                    asst.content = answer;
+                    history.push_back(std::move(asst));
+                    ChatMessage nudge;
+                    nudge.role    = "user";
+                    nudge.content = funes::answer_size_nudge(answer.size(), cfg_.answer_limit);
+                    history.push_back(std::move(nudge));
+                    std::cerr << "[agent:" << cfg_.name << "] (depth " << depth
+                              << ") answer too long at step " << step << ": "
+                              << answer.size() << " > " << cfg_.answer_limit
+                              << " bytes; nudging (" << nudges_used << "/"
+                              << nudge_budget << ")\n";
+                    if (step + 1 >= step_limit) ++step_limit;
+                    continue;
+                }
+                std::cerr << "[agent:" << cfg_.name << "] (depth " << depth
+                          << ") answer still too long (" << answer.size()
+                          << " bytes); failing the run\n";
+                return funes::answer_size_failure(answer.size(), cfg_.answer_limit);
             }
             return answer;
         }

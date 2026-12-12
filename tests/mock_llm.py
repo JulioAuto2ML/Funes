@@ -603,6 +603,36 @@ class Handler(BaseHTTPRequestHandler):
             self._reply_text("", stream)              # the child: no answer
             return
 
+        # Delegated answer size (core/answer_size.h). The child is keyed on its
+        # task: "size-report" is too long until told so, "oversize-task" never
+        # gets shorter. It says whether the task told it the limit.
+        if mentions(messages, "size-report") or mentions(messages, "oversize-task"):
+            briefed = mentions(messages, "keep the whole answer under")
+            nudged = any("the agent that asked can take at most" in (m.get("content") or "")
+                         for m in messages if m.get("role") == "user")
+            if nudged and mentions(messages, "size-report"):
+                self._reply_text("SHORT-REPORT" + ("+BRIEFED" if briefed else ""), stream)
+            else:
+                self._reply_text("LONG-REPORT " + "padding " * 1500, stream)
+            return
+
+        if mentions(messages, "deleg-size"):
+            if not has_tool_result:
+                task = "oversize-task" if mentions(messages, "deleg-size-refuse") else "size-report"
+                self._reply_tool({"id": "call_size", "type": "function",
+                                  "function": {"name": "delegate_to_agent",
+                                               "arguments": json.dumps({
+                                                   "agent": "researcher", "task": task})}},
+                                 stream)
+            else:
+                tool = [m for m in messages if m.get("role") == "tool"][-1]
+                content = tool.get("content") or ""
+                self._reply_text("MOCK-PARENT-GOT: " + (
+                    "error" if "FAILED" in content else
+                    "preview" if "result_id" in content else
+                    "inline " + content[:40]), stream)
+            return
+
         if mentions(messages, "delegate-boom"):
             if not has_tool_result:
                 self._reply_tool({"id": "call_sub", "type": "function",

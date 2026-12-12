@@ -881,6 +881,19 @@ check "parent saw a tool error"        "$OUT" 'MOCK-PARENT-SAW: error'
 # rather than becoming a preview envelope the parent has to dereference.
 check_absent "failure not stored as a result" "$OUT" 'event: result_stored'
 
+echo "— delegation: a specialist's answer has to fit the caller (2026-12-12)"
+OUT=$(curl -s -N -X POST "$BASE/api/chat" \
+      -d '{"message":"deleg-size please","session":"it-session-deleg-size"}')
+# researcher's first answer is ~12 KB; it is sent back to shorten and the
+# short one reaches funes whole, inline, never as a preview to page through.
+check "shortened answer reached the caller inline" "$OUT" 'MOCK-PARENT-GOT: inline SHORT-REPORT+BRIEFED'
+check_absent "no preview to page through" "$OUT" 'event: result_stored'
+
+OUT=$(curl -s -N -X POST "$BASE/api/chat" \
+      -d '{"message":"deleg-size-refuse please","session":"it-session-deleg-size2"}')
+check "an answer that never fits is a failed delegation" "$OUT" 'MOCK-PARENT-GOT: error'
+check_absent "none of the long answer is relayed" "$OUT" 'LONG-REPORT'
+
 echo "— completion contract: a later failed delegate_to_agent call must not"
 echo "  be excused by an earlier successful one (2026-08-04 newsletter bug)"
 OUT=$(curl -s -N -X POST "$BASE/api/chat" \

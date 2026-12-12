@@ -150,7 +150,12 @@ list with incident context):
 8. **Result store** (`result_store.cpp`) — tool outputs over 2KB are stored
    out-of-transcript; the model sees a head/tail preview + `result_id` and
    dereferences on demand via `read_result`, so a big scrape can't eat the
-   context window or become the answer verbatim.
+   context window or become the answer verbatim. A *delegated answer* is the
+   exception (7.30, `answer_size.h`): the specialist is told how much room the
+   caller has (an eighth of its `context_limit`, ~4 KB for an 8K window), a
+   longer answer is nudged to shrink and then fails the run, and one that fits
+   comes back inline, whole. Paging a stored report through an 8K window lost
+   each page to layer 9 before the next, and funes invented the rest.
 9. **In-run context budget** (`context_budget.cpp`) — before each completion
    the run's oldest tool results, call arguments and prose are trimmed so the
    prompt fits `context_limit` minus the reply's share; a backend's

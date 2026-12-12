@@ -132,6 +132,12 @@ struct AgentConfig {
     // core/answer_schema.h.
     nlohmann::json answer_schema;
 
+    // Bytes this run's final answer may take; 0 = no limit. Not read from
+    // YAML: delegate_to_agent sets it on its copy of the specialist's config,
+    // from the caller's context_limit, so the answer fits whole in the window
+    // of the agent that has to relay it. See core/answer_size.h.
+    size_t answer_limit = 0;
+
     // Overrides the server-wide FUNES_WORKSPACE_DIR for this agent's
     // read_file/write_file/execute_shell calls. Empty = inherit the default.
     std::string workspace_dir;
