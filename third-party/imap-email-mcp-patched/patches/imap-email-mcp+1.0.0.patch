@@ -1,8 +1,72 @@
 diff --git a/node_modules/imap-email-mcp/index.js b/node_modules/imap-email-mcp/index.js
-index 94e9410..a637e1c 100755
+index 94e9410..85f56d7 100755
 --- a/node_modules/imap-email-mcp/index.js
 +++ b/node_modules/imap-email-mcp/index.js
-@@ -332,32 +332,29 @@ async function connectIMAP() {
+@@ -17,8 +17,42 @@ import {
+ } from '@modelcontextprotocol/sdk/types.js';
+ import imaps from 'imap-simple';
+ import { simpleParser } from 'mailparser';
++// Funes: mailparser's own dependency (pinned by package-lock), used directly
++// for the email body — see readableBody().
++import { convert as htmlToText } from 'html-to-text';
+ import nodemailer from 'nodemailer';
+ 
++// Funes: an email body as text a small model can read. A Zonaprop listing
++// (2026-12-12) was ~128 KB of HTML, nearly all markup, and the model saw only
++// its head and tail. Images are dropped, links kept with their tracking
++// parameters (utm_*, and the like) removed, blank runs folded.
++const TRACKING_PARAM = /^(utm_[a-z]+|gclid|fbclid|mc_[a-z]+|_hs[a-z]+|trk|tracking_id)$/i;
++function untrack(url) {
++  try {
++    const u = new URL(url);
++    for (const k of [...u.searchParams.keys()]) if (TRACKING_PARAM.test(k)) u.searchParams.delete(k);
++    return u.toString();
++  } catch { return url; }
++}
++function readableBody(parsed) {
++  const raw = parsed.html
++    ? htmlToText(parsed.html, {
++        wordwrap: false,
++        selectors: [
++          { selector: 'img', format: 'skip' },
++          { selector: 'a', options: { hideLinkHrefIfSameAsText: true, linkBrackets: ['<', '>'] } },
++          { selector: 'table', format: 'block' }, { selector: 'tr', format: 'block' },
++          { selector: 'td', format: 'block' },
++        ],
++      })
++    : (parsed.text || '');
++  return raw
++    .replace(/https?:\/\/[^\s<>\]]+/g, untrack)
++    .replace(/[ \t\u00a0]+\n/g, '\n')
++    .replace(/\n{3,}/g, '\n\n')
++    .trim();
++}
++
+ // Configuration from environment variables
+ const IMAP_CONFIG = {
+   imap: {
+@@ -117,7 +151,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
+       },
+       {
+         name: 'get_email',
+-        description: 'Get full email content by UID',
++        description: 'Get an email by UID: headers and its body as plain text (an HTML-only email is converted to text, links kept)',
+         inputSchema: {
+           type: 'object',
+           properties: {
+@@ -129,6 +163,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
+               type: 'string',
+               description: 'Folder name (default: INBOX)',
+               default: 'INBOX'
++            },
++            include_html: {
++              type: 'boolean',
++              description: 'Also return the raw HTML (large; rarely needed)',
++              default: false
+             }
+           },
+           required: ['uid']
+@@ -332,32 +371,29 @@ async function connectIMAP() {
    return await imaps.connect(IMAP_CONFIG);
  }
  
@@ -52,7 +116,7 @@ index 94e9410..a637e1c 100755
  }
  
  // Tool handlers
-@@ -372,12 +369,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
+@@ -372,12 +408,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
            const boxes = await connection.getBoxes();
            const folders = [];
  
@@ -68,3 +132,16 @@ index 94e9410..a637e1c 100755
                }
              }
            }
+@@ -461,8 +497,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
+                 cc: parsed.cc?.text,
+                 subject: parsed.subject,
+                 date: parsed.date,
+-                text: parsed.text,
+-                html: parsed.html,
++                // Funes: readable text, not raw HTML (readableBody); the HTML
++                // only when asked for.
++                text: readableBody(parsed),
++                ...(args.include_html ? { html: parsed.html } : {}),
+                 attachments: parsed.attachments?.map(a => ({
+                   filename: a.filename,
+                   contentType: a.contentType,
