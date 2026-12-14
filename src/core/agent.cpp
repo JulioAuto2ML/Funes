@@ -13,6 +13,7 @@
 #include "users.h"   // funes::language_name
 #include "answer_schema.h"
 #include "answer_size.h"
+#include "cut_off_call.h"
 #include "completion_contract.h"
 #include "context_budget.h"
 #include "mcp_sse_client.h"
@@ -986,6 +987,16 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
             active_llm.set_tool_choice(cfg_.tool_choice);
             force_tool_call = false;
         }
+        // A reply that stopped at its token limit, not because the model was
+        // done (core/cut_off_call.h). Logged whatever it held: before 7.32
+        // nothing said so, and ten cut-off write_file calls read in the
+        // journal as ten typos.
+        if (resp.cut_off)
+            std::cerr << "[agent:" << cfg_.name << "] (depth " << depth << ") reply cut off at "
+                      << cfg_.context_limit / 4 << " tokens"
+                      << (resp.tool_calls.empty() ? std::string()
+                                                  : " inside a call to " + resp.tool_calls.back().name)
+                      << "\n";
         if (resp.prompt_tokens > 0) {
             prompt_tokens_out = resp.prompt_tokens;
             // chars/4 undercounts JSON, emoji and non-English text. Once the
@@ -1172,8 +1183,15 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
         history.push_back(std::move(asst_msg));
 
         for (const auto& tc : resp.tool_calls) {
+            // Arguments that did not arrive (core/cut_off_call.h) are answered
+            // here instead of dispatched, and kept out of the repeat count:
+            // every cut-off call has the same `{}`, so the detector would
+            // withdraw the tool — write_file, the one the advice needs — at
+            // the fourth. It still counts as a call of the tool, so
+            // tool_limits and max_same_tool bound how often it can happen.
+            const bool unreadable = tc.unreadable;
             const std::string call_sig = tc.name + "|" + tc.arguments.dump();
-            const int sig_calls  = ++sig_counts[call_sig];
+            const int sig_calls  = unreadable ? 0 : ++sig_counts[call_sig];
             const int name_calls = ++name_counts[tc.name];
             // Every key this call counts against: the tool name, plus
             // "run_script:<script>" for a script call (core/tool_budget.h).
@@ -1258,6 +1276,9 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
 
             ToolResult result = refused
                 ? ToolResult{funes::budget_message(refused_key, refused_limit), true}
+                : unreadable
+                ? ToolResult{funes::unreadable_call_message(tc.name, resp.cut_off,
+                                                            cfg_.context_limit / 4), true}
                 : duplicate
                 ? ToolResult{funes::repeat_message(tc.name, sig_calls - 1), true}
                 : dispatch_tool(tc.name, tc.arguments, ctx);
@@ -1279,6 +1300,10 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
                 if (refused) {
                     outcome = funes::ToolCallOutcome::BudgetRefused;
                     detail  = refused_key + " limit " + std::to_string(refused_limit);
+                } else if (unreadable) {
+                    outcome = funes::ToolCallOutcome::Error;
+                    detail  = resp.cut_off ? "arguments cut off at the reply limit"
+                                           : "arguments not a JSON object";
                 } else if (duplicate) {
                     outcome = funes::ToolCallOutcome::RepeatRefused;
                     detail  = std::to_string(sig_calls) + "x";

@@ -54,6 +54,14 @@ struct ToolCall {
     std::string id;             // unique call ID from the model
     std::string name;           // tool name
     json        arguments;      // parsed arguments object
+    // The model sent arguments that are not a JSON object — usually because
+    // the reply hit max_tokens partway through them (CompletionResponse::
+    // cut_off). `arguments` is then {}, and running the tool with it only
+    // says "missing 'path'", which the model reads as its own typo
+    // (2026-12-14: ten 4096-token write_file calls, each cut off, each
+    // answered that way). The agent answers such a call itself
+    // (core/cut_off_call.h) instead of dispatching it.
+    bool        unreadable = false;
 };
 
 struct CompletionResponse {
@@ -61,6 +69,10 @@ struct CompletionResponse {
     std::vector<ToolCall> tool_calls;   // requested tool invocations
     int                   prompt_tokens     = 0;
     int                   completion_tokens = 0;
+    // The reply stopped because it reached max_tokens (OpenAI finish_reason
+    // "length", Anthropic stop_reason "max_tokens"), not because the model
+    // was done.
+    bool                  cut_off = false;
 };
 
 // One candidate label and the probability mass the model assigned it,

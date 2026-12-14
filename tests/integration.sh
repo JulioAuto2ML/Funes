@@ -894,6 +894,16 @@ OUT=$(curl -s -N -X POST "$BASE/api/chat" \
 check "an answer that never fits is a failed delegation" "$OUT" 'MOCK-PARENT-GOT: error'
 check_absent "none of the long answer is relayed" "$OUT" 'LONG-REPORT'
 
+echo "— a write_file call cut off by the reply limit (2026-12-14)"
+OUT=$(curl -s -N -X POST "$BASE/api/chat" \
+      -d '{"message":"cut-write please","session":"it-session-cut-write"}')
+# The cut call does not run and says why; the model then writes in parts.
+check "the cut call is answered with the reason" "$OUT" 'was cut off'
+check_absent "not the misleading missing-argument error" "$OUT" "Missing 'path'"
+check "first part written" "$OUT" 'Wrote'
+check "second part appended" "$OUT" 'Appended'
+check "run finishes" "$OUT" 'MOCK-CUT-DONE'
+
 echo "— completion contract: a later failed delegate_to_agent call must not"
 echo "  be excused by an earlier successful one (2026-08-04 newsletter bug)"
 OUT=$(curl -s -N -X POST "$BASE/api/chat" \

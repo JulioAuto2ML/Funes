@@ -133,7 +133,11 @@ list with incident context):
 
 1. **Tool call recovery/withholding** (`llm_client.cpp`) — local models
    sometimes emit tool calls as prose/XML instead of native calls; recovered
-   normally, discarded when the tool was deliberately withheld.
+   normally, discarded when the tool was deliberately withheld. A call whose
+   arguments did not arrive — the reply hit `max_tokens` (a quarter of
+   `context_limit`) mid-call — is marked, not run with `{}`, and answered
+   with the reason and "write it in parts with `append=true`"
+   (`cut_off_call.h`, 7.32; ten cut-off `write_file` calls on 2026-12-14).
 2. **Tool budget** (`tool_budget.cpp`) — per-tool call ceilings
    (`tool_limits` in agent YAML). Refusal is recoverable, not fatal.
 3. **Loop detection** (`agent.cpp`) — exact-repeat and near-duplicate call

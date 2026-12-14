@@ -147,6 +147,10 @@ add_executable(test_answer_size test_answer_size.cpp)
 target_link_libraries(test_answer_size PRIVATE funes_core)
 add_test(NAME answer_size COMMAND test_answer_size)
 
+add_executable(test_cut_off_call test_cut_off_call.cpp)
+target_link_libraries(test_cut_off_call PRIVATE funes_core)
+add_test(NAME cut_off_call COMMAND test_cut_off_call)
+
 add_executable(test_run_outcome test_run_outcome.cpp)
 target_link_libraries(test_run_outcome PRIVATE funes_core)
 add_test(NAME run_outcome COMMAND test_run_outcome)

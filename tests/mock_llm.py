@@ -616,6 +616,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply_text("LONG-REPORT " + "padding " * 1500, stream)
             return
 
+        # A write_file call the reply limit cuts in half (core/cut_off_call.h,
+        # 2026-12-14). The first reply stops mid-argument; once told why, the
+        # model writes the file in two parts with append=true.
+        if mentions(messages, "cut-write"):
+            tools = [m.get("content") or "" for m in messages if m.get("role") == "tool"]
+            told = any("append=true" in t and "cut off" in t for t in tools)
+            if not told:
+                self._reply_tool({"id": "call_cut", "type": "function",
+                                  "function": {"name": "write_file",
+                                               "arguments": '{"path":"cut.md","content":"# Inf'}},
+                                 stream, finish="length")
+            elif not any(t.startswith("Wrote") for t in tools):
+                self._reply_tool({"id": "call_p1", "type": "function",
+                                  "function": {"name": "write_file", "arguments": json.dumps(
+                                      {"path": "cut.md", "content": "PART-ONE\n"})}}, stream)
+            elif not any(t.startswith("Appended") for t in tools):
+                self._reply_tool({"id": "call_p2", "type": "function",
+                                  "function": {"name": "write_file", "arguments": json.dumps(
+                                      {"path": "cut.md", "content": "PART-TWO\n", "append": True})}}, stream)
+            else:
+                self._reply_text("MOCK-CUT-DONE", stream)
+            return
+
         if mentions(messages, "deleg-size"):
             if not has_tool_result:
                 task = "oversize-task" if mentions(messages, "deleg-size-refuse") else "size-report"
@@ -749,11 +772,11 @@ class Handler(BaseHTTPRequestHandler):
                 "role": "assistant", "content": text}}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
 
-    def _reply_tool(self, tool_call, stream):
+    def _reply_tool(self, tool_call, stream, finish="tool_calls"):
         if stream:
-            self._stream_tool_call(tool_call)
+            self._stream_tool_call(tool_call, finish)
         else:
-            self._json(200, {"choices": [{"message": {
+            self._json(200, {"choices": [{"finish_reason": finish, "message": {
                 "role": "assistant", "content": None,
                 "tool_calls": [tool_call]}}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
@@ -773,7 +796,7 @@ class Handler(BaseHTTPRequestHandler):
         self._sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         self.wfile.write(b"data: [DONE]\n\n")
 
-    def _stream_tool_call(self, tc):
+    def _stream_tool_call(self, tc, finish="tool_calls"):
         self._sse_headers()
         args = tc["function"]["arguments"]
         self._sse({"choices": [{"delta": {"tool_calls": [
@@ -784,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
         for part in (args[:half], args[half:]):
             self._sse({"choices": [{"delta": {"tool_calls": [
                 {"index": 0, "function": {"arguments": part}}]}}]})
-        self._sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self._sse({"choices": [{"delta": {}, "finish_reason": finish}]})
         self.wfile.write(b"data: [DONE]\n\n")
 
 

@@ -489,14 +489,23 @@ static httplib::Headers openai_headers(const std::string& api_key) {
     return headers;
 }
 
+// Arguments as the model sent them, as text: parsed into `call`, or the call
+// marked unreadable (llm_client.h) when they are not a JSON object.
+static void set_arguments(ToolCall& call, const std::string& text) {
+    if (text.empty()) { call.arguments = json::object(); return; }
+    json parsed = json::parse(text, nullptr, /*allow_exceptions=*/false);
+    if (parsed.is_object()) { call.arguments = std::move(parsed); return; }
+    call.arguments  = json::object();
+    call.unreadable = true;
+}
+
 static void parse_openai_tool_call(const json& tc, std::vector<ToolCall>& out) {
     ToolCall call;
     call.id   = tc.value("id", "");
     call.name = tc["function"]["name"].get<std::string>();
     const auto& args_val = tc["function"]["arguments"];
     if (args_val.is_string()) {
-        try { call.arguments = json::parse(args_val.get<std::string>()); }
-        catch (...) { call.arguments = json::object(); }
+        set_arguments(call, args_val.get<std::string>());
     } else if (args_val.is_object()) {
         call.arguments = args_val;
     } else {
@@ -535,6 +544,7 @@ CompletionResponse LLMClient::complete_openai(
     if (!resp.contains("choices") || resp["choices"].empty())
         throw std::runtime_error("LLM response has no choices");
 
+    out.cut_off = resp["choices"][0].value("finish_reason", json()) == "length";
     const json& msg = resp["choices"][0]["message"];
     if (msg.contains("tool_calls") && !msg["tool_calls"].is_null()) {
         for (const auto& tc : msg["tool_calls"])
@@ -661,6 +671,8 @@ CompletionResponse LLMClient::stream_openai(
             out.completion_tokens = chunk["usage"].value("completion_tokens", 0);
         }
         if (!chunk.contains("choices") || chunk["choices"].empty()) return;
+        if (chunk["choices"][0].value("finish_reason", json()) == "length")
+            out.cut_off = true;
         const json& delta = chunk["choices"][0].value("delta", json::object());
 
         if (delta.contains("content") && delta["content"].is_string()) {
@@ -708,8 +720,7 @@ CompletionResponse LLMClient::stream_openai(
         ToolCall call;
         call.id   = p.id.empty() ? ("call_" + std::to_string(out.tool_calls.size())) : p.id;
         call.name = p.name;
-        try { call.arguments = p.arguments.empty() ? json::object() : json::parse(p.arguments); }
-        catch (...) { call.arguments = json::object(); }
+        set_arguments(call, p.arguments);
         out.tool_calls.push_back(std::move(call));
     }
     if (!out.tool_calls.empty())
@@ -872,6 +883,7 @@ CompletionResponse LLMClient::complete_anthropic(
     }
     if (!resp.contains("content") || !resp["content"].is_array())
         throw std::runtime_error("Anthropic response missing content array");
+    out.cut_off = resp.value("stop_reason", json()) == "max_tokens";
 
     for (const auto& block : resp["content"]) {
         const std::string type = block.value("type", "");
@@ -882,9 +894,14 @@ CompletionResponse LLMClient::complete_anthropic(
             tc.id        = block.value("id",   "");
             tc.name      = block.value("name", "");
             tc.arguments = block.contains("input") ? block["input"] : json::object();
+            if (!tc.arguments.is_object()) { tc.arguments = json::object(); tc.unreadable = true; }
             out.tool_calls.push_back(std::move(tc));
         }
     }
+    // A tool_use block the limit interrupted is the last one, and what
+    // arrived of its input cannot be told from a complete one.
+    if (out.cut_off && !out.tool_calls.empty())
+        out.tool_calls.back().unreadable = true;
     return out;
 }
 
@@ -940,6 +957,8 @@ CompletionResponse LLMClient::stream_anthropic(
         else if (type == "message_delta") {
             const json& usage = ev.value("usage", json::object());
             out.completion_tokens = usage.value("output_tokens", 0);
+            if (ev.value("delta", json::object()).value("stop_reason", json()) == "max_tokens")
+                out.cut_off = true;
         }
         else if (type == "error") {
             error_body = payload;
@@ -966,8 +985,7 @@ CompletionResponse LLMClient::stream_anthropic(
         ToolCall tc;
         tc.id   = b.id;
         tc.name = b.name;
-        try { tc.arguments = b.partial_json.empty() ? json::object() : json::parse(b.partial_json); }
-        catch (...) { tc.arguments = json::object(); }
+        set_arguments(tc, b.partial_json);
         out.tool_calls.push_back(std::move(tc));
     }
     if (!out.tool_calls.empty())
