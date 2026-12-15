@@ -38,16 +38,20 @@ std::string tail_slice(const std::string& text, size_t max_bytes) {
 
 std::string result_preview(int64_t result_id, const std::string& tool,
                            const std::string& text) {
-    nlohmann::json j{
-        {"result_id", result_id},
-        {"tool",      tool},
-        {"bytes",     text.size()},
-        {"head",      head_slice(text, kPreviewHead)},
-        {"tail",      tail_slice(text, kPreviewTail)},
-        {"note",      "Full result stored, not shown. Use read_result(id=" +
-                      std::to_string(result_id) + ", offset, limit) to read more of it."}
-    };
-    return dump_safe(j);
+    // In this order, not alphabetical (nlohmann::json's default): the id and
+    // how to use it come before the 1000-byte head, so context_budget's trim,
+    // which keeps the first 400 bytes of an old tool result, keeps them. With
+    // a plain json the head came first and the trim cut read_result's id off
+    // every preview it shortened (review 2026-12-14; test_context_budget).
+    nlohmann::ordered_json j;
+    j["result_id"] = result_id;
+    j["tool"]      = tool;
+    j["bytes"]     = text.size();
+    j["note"]      = "Full result stored, not shown. Use read_result(id=" +
+                     std::to_string(result_id) + ", offset, limit) to read more of it.";
+    j["head"]      = head_slice(text, kPreviewHead);
+    j["tail"]      = tail_slice(text, kPreviewTail);
+    return j.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 }
 
 std::string result_window(const std::string& text, size_t offset, size_t limit) {

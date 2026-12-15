@@ -9,6 +9,7 @@
 // trim_to_fit shrinks the oldest of that, deterministically, before each call.
 
 #include "context_budget.h"
+#include "result_store.h"
 #include <iostream>
 
 using json = nlohmann::json;
@@ -249,8 +250,35 @@ int test_delegated_answer_outlasts_pages() {
     return 0;
 }
 
+// The two halves were each tested alone: a stored result's preview carries
+// its result_id, and a trimmed tool result keeps its head. Composed, the
+// preview's keys came out alphabetically — bytes, head (1000 bytes), note,
+// result_id — and the 400 bytes the trim keeps never reached the id, so the
+// documented way back, read_result(id=…), was gone exactly when it was needed
+// (review 2026-12-14). The id now leads the preview.
+int test_a_trimmed_preview_still_names_its_result() {
+    const std::string page = big('p', 30000);
+    const std::string preview = funes::result_preview(4711, "web_fetch", page);
+    std::vector<ChatMessage> h = {
+        msg("system", "You research."),
+        msg("user", "Compare the flats"),
+        assistant_call("c1", "web_fetch", {{"url", "https://example.com/a"}}),
+        tool_result("c1", preview),
+        assistant_call("c2", "web_fetch", {{"url", "https://example.com/b"}}),
+        tool_result("c2", big('b', 200)),
+    };
+    h[3].name = h[5].name = "web_fetch";
+    const auto out = trim_to_fit(h, 100);          // far over: everything old goes
+    CHECK(out.tool_results >= 1);
+    CHECK(h[3].content.find("elided") != std::string::npos);   // it was trimmed
+    CHECK(h[3].content.find("\"result_id\":4711") != std::string::npos);
+    CHECK(h[3].content.find("read_result(id=4711") != std::string::npos);
+    return 0;
+}
+
 int main() {
     int rc = 0;
+    rc |= test_a_trimmed_preview_still_names_its_result();
     rc |= test_under_budget_is_untouched();
     rc |= test_oldest_tool_result_goes_first();
     rc |= test_protected_messages_survive_and_fits_is_honest();
