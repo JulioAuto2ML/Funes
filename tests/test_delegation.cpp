@@ -134,10 +134,90 @@ int test_specialist_does_not_see_the_conversation() {
     return 0;
 }
 
+// A model that, as agent `a` or `b`, delegates to the other once and then
+// answers — the loop a depth cap alone lets run to its limit.
+struct PingPongLLM {
+    httplib::Server srv;
+    std::thread th;
+    int port = 0;
+    std::mutex mu;
+    std::vector<std::string> bodies;
+
+    PingPongLLM() {
+        srv.Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+            { std::lock_guard<std::mutex> lock(mu); bodies.push_back(req.body); }
+            const auto body = nlohmann::json::parse(req.body);
+            const std::string sys = body["messages"][0].value("content", "");
+            bool answered = false;
+            for (const auto& m : body["messages"]) answered |= m.value("role", "") == "tool";
+            nlohmann::json msg = {{"role", "assistant"}, {"content", nullptr}};
+            if (answered) {
+                msg["content"] = "done";
+            } else {
+                const std::string other = sys.find("AGENT-A") != std::string::npos ? "b" : "a";
+                msg["tool_calls"] = nlohmann::json::array({{
+                    {"id", "c1"}, {"type", "function"},
+                    {"function", {{"name", "delegate_to_agent"},
+                                  {"arguments", nlohmann::json({{"agent", other},
+                                                                {"task", "ping"}}).dump()}}}}});
+            }
+            res.set_content(nlohmann::json({{"choices", {{{"message", msg}}}}}).dump(),
+                            "application/json");
+        });
+        port = srv.bind_to_any_port("127.0.0.1");
+        th = std::thread([this] { srv.listen_after_bind(); });
+        for (int i = 0; i < 50 && !srv.is_running(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ~PingPongLLM() { srv.stop(); if (th.joinable()) th.join(); }
+};
+
+// Self-delegation was refused, but only the direct kind: a → b → a ran,
+// and so on until the depth cap (7.32.1). An agent already in the chain is
+// now refused by name, the way a direct self-delegation is.
+int test_a_delegation_cycle_is_refused() {
+    PingPongLLM llm;
+    fs::path db = fs::temp_directory_path() / "funes_test_delegation_cycle.db";
+    fs::remove(db);
+    {
+        MemoryStore memory(db.string(), nullptr);
+        AgentDefaults defaults;
+        defaults.llm_url = "http://127.0.0.1:" + std::to_string(llm.port);
+        auto find_agent = [](const std::string& name) -> AgentConfig {
+            AgentConfig cfg;
+            if (name == "a" || name == "b") {
+                cfg.name = name;
+                cfg.system_prompt = name == "a" ? "AGENT-A" : "AGENT-B";
+                cfg.tools = {"delegate_to_agent"};
+            }
+            return cfg;
+        };
+        auto list_agent_names = [] { return std::vector<std::string>{"a", "b"}; };
+        ToolRegistry reg;
+        register_delegation_tool(reg, memory, defaults, find_agent, list_agent_names);
+
+        ToolContext ctx{"a", "s1", "", "", 1};
+        auto r = reg.call("delegate_to_agent", {{"agent", "b"}, {"task", "ping"}}, ctx);
+        CHECK(!r.error);
+        std::lock_guard<std::mutex> lock(llm.mu);
+        int runs_as_a = 0;
+        bool told_why = false;
+        for (const auto& b : llm.bodies) {
+            if (b.find("AGENT-A") != std::string::npos) ++runs_as_a;
+            told_why |= b.find("already in this delegation chain") != std::string::npos;
+        }
+        CHECK(runs_as_a == 0);   // b's call back to a never started a run
+        CHECK(told_why);
+    }
+    fs::remove(db);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_validation();
     rc |= test_specialist_does_not_see_the_conversation();
+    rc |= test_a_delegation_cycle_is_refused();
     if (rc == 0) std::cout << "test_delegation: all tests passed\n";
     return rc;
 }

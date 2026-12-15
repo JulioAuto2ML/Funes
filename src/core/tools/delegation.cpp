@@ -26,13 +26,22 @@
 #include "../answer_size.h"
 #include "../tools.h"
 #include "../run_outcome.h"
+#include <algorithm>
 #include <iostream>
 #include <sstream>
+#include <vector>
 
 namespace {
 
+// Three nested delegations, not two (7.32.1 settled the docs on the code):
+// the VoC pipeline uses all three — funes → voc-researcher → council-chair →
+// council-panelist — and a cap of two would fail it at the last hop.
 constexpr int kMaxDelegationDepth = 3;
 thread_local int g_delegation_depth = 0;
+// The agents that are waiting on a delegation further down this thread's
+// chain. Self-delegation alone was refused, so a → b → a ran until the depth
+// cap stopped it (7.32.1).
+thread_local std::vector<std::string> g_delegation_chain;
 
 ToolResult delegate_handler(ToolRegistry& reg, MemoryStore& memory, const AgentDefaults& defaults,
                             const std::function<AgentConfig(const std::string&)>& find_agent,
@@ -53,6 +62,14 @@ ToolResult delegate_handler(ToolRegistry& reg, MemoryStore& memory, const AgentD
     if (agent_name == ctx.agent) {
         std::cerr << "[delegate] REFUSED: self-delegation\n";
         return {"Refusing to delegate to yourself ('" + agent_name + "').", true};
+    }
+
+    if (std::find(g_delegation_chain.begin(), g_delegation_chain.end(), agent_name)
+        != g_delegation_chain.end()) {
+        std::cerr << "[delegate] REFUSED: cycle back to '" << agent_name << "'\n";
+        return {"Refusing to delegate to '" + agent_name + "': it is already in this delegation "
+                "chain, waiting on this answer. Do the task yourself, or answer with what you "
+                "have.", true};
     }
 
     AgentConfig target = find_agent(agent_name);
@@ -84,9 +101,10 @@ ToolResult delegate_handler(ToolRegistry& reg, MemoryStore& memory, const AgentD
     }
 
     struct DepthGuard {
-        ~DepthGuard() { --g_delegation_depth; }
+        ~DepthGuard() { --g_delegation_depth; g_delegation_chain.pop_back(); }
     } depth_guard;
     ++g_delegation_depth;
+    g_delegation_chain.push_back(ctx.agent);
 
     // The answer has to fit whole in the caller's window (core/answer_size.h):
     // the specialist is told how much room there is, and its run enforces it.

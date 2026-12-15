@@ -25,7 +25,7 @@ hop, no protocol overhead.
 | `classify_decision` | `classify_decision.cpp` | Reflex/Jev-style typed decision: probability per option from the model already loaded for chat, via `LLMClient::label_probs` — no free-text generation, two option orderings averaged to cancel position bias. |
 | `read_result` | `result_tools.cpp` | Reads a windowed portion of a large stored tool result. |
 | `list_tools` | `introspection.cpp` | Lists every registered tool with its description. |
-| `delegate_to_agent` | `delegation.cpp` | Hands a task to a specialist agent. Self-delegation refused, depth-2 cap. The answer is limited to what fits the caller's window (`answer_size.h`) and comes back inline. |
+| `delegate_to_agent` | `delegation.cpp` | Hands a task to a specialist agent. Self-delegation and cycles (a → b → a) refused; at most three nested delegations (funes → voc-researcher → council-chair → council-panelist uses all three). The answer is limited to what fits the caller's window (`answer_size.h`) and comes back inline. |
 
 ### src/julio tools
 
@@ -118,7 +118,7 @@ The tool system enforces security at multiple layers:
   `access:`, and `execute_shell` to the workspace; since 7.6 an MCP stdio
   server to the system plus its own `access:` block (`mcp_launch.h`). Still: a script that takes a
   command or fetches code to run gives back most of what the split was for.
-- **Delegation**: Self-delegation refused, depth capped at 2, failures detected
+- **Delegation**: Self-delegation and cycles refused, depth capped at 3 nested calls, failures detected
   and surfaced as errors (not content). The specialist runs as the delegating
   user, sharing its caller's session and memory pool.
 - **Identity**: every handler receives `ToolContext::user_id` and must scope

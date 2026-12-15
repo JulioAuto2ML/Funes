@@ -204,7 +204,7 @@ thing anyway).
 An "agent" (`agents/*.yaml`) is a name + system prompt + tool allowlist run
 by the one shared runtime in `agent.cpp` — not a separate process. `funes` is
 the only agent the user talks to; it delegates to specialists via
-`delegate_to_agent(agent, task)` (self-delegation refused, depth-2 cap) and
+`delegate_to_agent(agent, task)` (delegating to itself or back up its own chain refused, three hops deep at most — VoC uses all three) and
 relays the result in its own voice. The `task` string must be fully
 self-contained — the specialist never sees the calling conversation.
 Dropping a new YAML into `agents/` + `POST /api/agents/reload` makes it live
