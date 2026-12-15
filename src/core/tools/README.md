@@ -52,7 +52,7 @@ through `src/core/extension.h`'s queue. `docs/julio-README.md` documents them.
 | Tool | File | What it does |
 |---|---|---|
 | `create_agent` | `agent_builder.cpp` | Writes a YAML agent definition and hot-reloads (`agent-builder`, `agent-doctor`). `overwrite=true` refuses a file with keys it cannot write back — `shared_identity`, `scripts`, `require_tools`, an MCP server as a map… — rather than dropping them (7.32.1). |
-| `create_tool` | `tool_builder.cpp` | Scaffolds a C++ HTTP-template tool source file. Requires rebuild. |
+| `create_tool` | `tool_builder.cpp` | Scaffolds a C++ HTTP-template tool source file. Requires rebuild. Until it is listed in `effects.cpp` the new tool is `external` to the effects gate (unlisted built-ins are, since 7.32.1). |
 
 ## Shared infrastructure (not tools themselves)
 

@@ -27,8 +27,8 @@
 //
 // Deny by default, like scripts: and provenance: a script manifest without
 // `effects:` and an MCP server without an `effects:` map are external. A
-// built-in is code in this binary, so builtin_effect() lists the ones that
-// are not `none`.
+// built-in is code in this binary, so builtin_effect() lists every one, and
+// an unlisted one is external too (7.32.1).
 // =============================================================================
 
 #pragma once
@@ -44,8 +44,11 @@ enum class Effect { None = 0, Workspace = 1, Host = 2, External = 3 };
 std::optional<Effect> parse_effect(const std::string& s);
 const char* effect_name(Effect e);
 
-// A built-in tool's class. Not deny-by-default: the effectful ones are listed.
+// A built-in tool's class: every built-in is listed, and one that is not is
+// external (deny by default since 7.32.1, like scripts and MCP servers).
 Effect builtin_effect(const std::string& tool);
+// The written-down class, nullopt when the tool is not in the list.
+std::optional<Effect> listed_builtin_effect(const std::string& tool);
 
 // Whether a call of this class waits for the person when the run is tainted.
 // Host is gated too until phase 6's overlay staging can show a diff instead.

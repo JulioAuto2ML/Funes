@@ -23,11 +23,16 @@ const char* effect_name(Effect e) {
     return "external";
 }
 
-Effect builtin_effect(const std::string& tool) {
+std::optional<Effect> listed_builtin_effect(const std::string& tool) {
+    // Every built-in, `none` ones included (7.32.1). Unlisted used to mean
+    // none, so a tool compiled in without an entry here — a create_tool HTTP
+    // template that POSTs, say — passed the gate in a tainted run.
+    // test_effects.cpp registers the core packs and fails on any name missing.
     static const std::map<std::string, Effect> kEffects = {
         {"write_file",       Effect::Workspace},
         {"write_structured", Effect::Workspace},
         {"practice_plan",    Effect::Workspace},  // plan.json in the caller's workspace
+        {"harvest_candidates", Effect::Workspace}, // the publication's candidate pool file
         {"execute_shell",    Effect::Host},
         {"create_agent",     Effect::Host},
         {"create_tool",      Effect::Host},
@@ -40,9 +45,39 @@ Effect builtin_effect(const std::string& tool) {
         // Deleting one is an act on the person's schedule too: on 2026-11-14 a
         // run that had read email deleted the Spanish newsletter's job unasked.
         {"cancel_job",       Effect::External},
+
+        // Reads, and writes to the caller's own memory/session only.
+        {"read_file",          Effect::None},
+        {"list_files",         Effect::None},
+        {"read_result",        Effect::None},
+        {"read_structured",    Effect::None},
+        {"recall",             Effect::None},
+        {"remember",           Effect::None},   // own pool; taint is recorded on it
+        {"compress_context",   Effect::None},   // the session's own summary
+        {"web_fetch",          Effect::None},
+        {"web_search",         Effect::None},
+        {"arxiv_validator",    Effect::None},   // a GET template
+        {"list_tools",         Effect::None},
+        {"list_scripts",       Effect::None},
+        {"list_jobs",          Effect::None},
+        {"host_changes",       Effect::None},
+        {"machine_recall",     Effect::None},
+        {"incidents",          Effect::None},
+        {"fix_incident",       Effect::None},   // stores a proposal; running it is gated
+        {"classify_decision",  Effect::None},
+        {"merge_rankings",     Effect::None},
+        {"practice_exercises", Effect::None},
+        {"practice_history",   Effect::None},
+        {"delegate_to_agent",  Effect::None},   // the sub-run is gated
+        {"run_script",         Effect::None},   // FunesAgent::effect_of asks the manifest
     };
     auto it = kEffects.find(tool);
-    return it == kEffects.end() ? Effect::None : it->second;
+    if (it == kEffects.end()) return std::nullopt;
+    return it->second;
+}
+
+Effect builtin_effect(const std::string& tool) {
+    return listed_builtin_effect(tool).value_or(Effect::External);
 }
 
 std::optional<ApprovalCommand> parse_approval(const std::string& message) {

@@ -6,10 +6,15 @@
 // the model), and the store: owner-only, decided once, stale after a day.
 // The gate itself, end to end through /api/chat, is in tests/integration.sh.
 
+#include "agent.h"
 #include "agent_config.h"
 #include "effects.h"
 #include "proposals.h"
 #include "script_library.h"
+#include "memory.h"
+#include "tools.h"
+#include "tools/cron_tool.h"
+#include "tools/notify_tool.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -42,6 +47,55 @@ int test_effect_names_round_trip() {
     return 0;
 }
 
+// Every built-in the binary registers is written down, so the external
+// default above never lands on a read by accident. The core packs are
+// registered here as main() does; src/julio and the compiled-in create_tool
+// templates (src/core/tools/generated/) are linked into the binary only, so
+// their tools, and fix_incident (registered only with a proposal store), are
+// named.
+int test_every_builtin_is_classified() {
+    const fs::path db = kBase / "classify.db";
+    fs::create_directories(kBase);
+    MemoryStore memory(db.string(), nullptr);
+    AgentDefaults defaults;
+    ToolRegistry reg;
+    const std::string ws = (kBase / "ws").string();
+    auto no_agent = [](const std::string&) { return AgentConfig{}; };
+    register_web_tools(reg);
+    register_memory_tools(reg, memory);
+    register_host_tools(reg, nullptr, memory, [] { return int64_t{0}; });
+    register_incident_tools(reg, nullptr);
+    register_result_tools(reg, memory);
+    register_context_tools(reg, memory, defaults);
+    register_classify_decision_tool(reg, defaults);
+    register_introspection_tools(reg);
+    register_file_tools(reg, ws);
+    register_shell_tool(reg, ws);
+    register_script_tools(reg, ws, (kBase / "scripts").string());
+    register_notify_tool(reg, {});
+    register_tool_builder(reg, (kBase / "generated").string());
+    register_practice_tools(reg, ws, (kBase / "practice").string(),
+                            [](int64_t) { return std::string("en"); });
+    register_agent_builder(reg, (kBase / "agents").string(), nullptr);
+    register_delegation_tool(reg, memory, defaults, no_agent,
+                             [] { return std::vector<std::string>{}; });
+    register_cron_tool(reg, memory, defaults, ws, no_agent);
+
+    std::vector<std::string> names = reg.names();
+    CHECK(names.size() > 25);
+    for (const char* n : {"harvest_candidates", "publish_issue", "write_structured",
+                          "read_structured", "merge_rankings", "fix_incident", "arxiv_validator"})
+        names.push_back(n);
+    for (const auto& n : names) {
+        if (!funes::listed_builtin_effect(n)) {
+            std::cerr << "  unclassified built-in: " << n << "\n";
+            CHECK(funes::listed_builtin_effect(n));
+        }
+    }
+    std::cout << "  ok: every built-in tool has a written-down effect class\n";
+    return 0;
+}
+
 int test_builtin_effects() {
     CHECK(funes::builtin_effect("publish_issue") == Effect::External);
     CHECK(funes::builtin_effect("schedule_job") == Effect::External);   // no laundering via cron
@@ -51,6 +105,11 @@ int test_builtin_effects() {
     CHECK(funes::builtin_effect("write_file") == Effect::Workspace);
     CHECK(funes::builtin_effect("web_fetch") == Effect::None);
     CHECK(funes::builtin_effect("delegate_to_agent") == Effect::None);   // the sub-run is gated
+    // Deny by default since 7.32.1, like scripts and MCP servers: a built-in
+    // nobody classified (a create_tool template compiled in tomorrow, which
+    // may POST anywhere) is external until someone writes it down.
+    CHECK(!funes::listed_builtin_effect("a_tool_added_tomorrow"));
+    CHECK(funes::builtin_effect("a_tool_added_tomorrow") == Effect::External);
     std::cout << "  ok: built-ins that act are listed; reading and delegating are not\n";
     return 0;
 }
@@ -174,6 +233,7 @@ int main() {
     int rc = 0;
     rc |= test_effect_names_round_trip();
     rc |= test_builtin_effects();
+    rc |= test_every_builtin_is_classified();
     rc |= test_approval_commands();
     rc |= test_store_is_owner_only_and_decided_once();
     rc |= test_store_expires_after_a_day();
