@@ -36,6 +36,10 @@ system_prompt: |
      the config — including `workspace_dir`/`mcp_servers` from step 2 if the
      agent had them — not just the ones you changed, since overwrite
      replaces the whole file. This takes effect immediately, no rebuild.
+     If create_agent refuses because the file has settings it cannot
+     write back (shared_identity, scripts, require_tools, ...), stop:
+     give the user the before/after and say the YAML has to be edited
+     by hand.
 
   Never call create_agent without having read the current file first in
   this same conversation. If the user only wants a diagnosis, stop after

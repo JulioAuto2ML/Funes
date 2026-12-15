@@ -56,6 +56,42 @@ std::string emit_agent_yaml(const std::string& name, const std::string& descript
     return out.c_str();
 }
 
+// The top-level keys emit_agent_yaml writes. Anything else in an existing
+// file would be lost by a rewrite.
+const char* const kEmittedKeys[] = {
+    "name", "description", "model", "tool_choice", "tools", "workspace_dir",
+    "delegation_notes", "mcp_servers", "max_steps", "context_limit", "system_prompt",
+};
+
+// What a rewrite of `path` would silently drop (7.32.1). overwrite=true used
+// to replace the whole file from the call's arguments, and create_agent has no
+// argument for shared_identity, require_tools, scripts, tool_limits,
+// answer_schema, memory_scope or an MCP server's map form (command, access:,
+// env:) — so rewriting, say, the mailbox agent removed `shared_identity` and
+// reopened 7.15's hole without anybody seeing it. Empty = safe to rewrite. An
+// unreadable file is not safe either: what it holds cannot be known.
+std::vector<std::string> keys_a_rewrite_would_drop(const fs::path& path) {
+    std::vector<std::string> dropped;
+    YAML::Node root;
+    try {
+        root = YAML::LoadFile(path.string());
+    } catch (const std::exception&) {
+        return {"(the existing file does not parse as YAML)"};
+    }
+    if (!root.IsMap()) return {"(the existing file is not a YAML map)"};
+    for (const auto& kv : root) {
+        const std::string key = kv.first.as<std::string>("");
+        bool emitted = false;
+        for (const char* k : kEmittedKeys) emitted = emitted || key == k;
+        if (!emitted) { dropped.push_back(key); continue; }
+        if (key == "mcp_servers" && kv.second.IsSequence()) {
+            for (const auto& m : kv.second)
+                if (!m.IsScalar()) { dropped.push_back("mcp_servers (a server written as a map)"); break; }
+        }
+    }
+    return dropped;
+}
+
 ToolResult create_agent_handler(const ToolRegistry& reg, const std::string& agents_dir,
                                 const std::function<void()>& reload_agents,
                                 const json& args, const ToolContext&) {
@@ -107,6 +143,16 @@ ToolResult create_agent_handler(const ToolRegistry& reg, const std::string& agen
     if (fs::exists(path) && !overwrite)
         return {"An agent named '" + name + "' already exists at " + path.string() +
                 " — pass overwrite=true to replace it.", true};
+    if (fs::exists(path)) {
+        const auto dropped = keys_a_rewrite_would_drop(path);
+        if (!dropped.empty()) {
+            std::string list;
+            for (const auto& k : dropped) list += (list.empty() ? "" : ", ") + k;
+            return {"Not rewritten: " + path.string() + " has settings create_agent cannot "
+                    "write back (" + list + "), and replacing the file would silently drop "
+                    "them. Tell the person: this agent's YAML has to be edited by hand.", true};
+        }
+    }
 
     const std::string workspace_dir    = args.value("workspace_dir", std::string());
     const std::string delegation_notes = args.value("delegation_notes", std::string());
@@ -174,7 +220,9 @@ void register_agent_builder(ToolRegistry& reg, const std::string& agents_dir,
         "with the user, then call this once. When overwriting an EXISTING agent "
         "(e.g. to fix one), this replaces the whole file — read its current YAML "
         "first and pass through any workspace_dir/mcp_servers it already has "
-        "unless you're deliberately changing them, or they'll be silently dropped.",
+        "unless you're deliberately changing them, or they'll be silently dropped. "
+        "An agent whose YAML has settings this tool cannot write (shared_identity, "
+        "scripts, require_tools, ...) is refused: that one is edited by hand.",
         {
             {"type", "object"},
             {"properties", {

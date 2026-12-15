@@ -190,11 +190,72 @@ int test_env_placeholders_never_reach_the_url() {
     return 0;
 }
 
+// overwrite=true rewrites the whole file from create_agent's own arguments,
+// and it has no argument for shared_identity, require_tools, scripts or an
+// MCP server's access: block. Rewriting an agent that has one silently drops
+// it — shared_identity gone reopens 7.15's hole (any member may then use the
+// admin's mailbox agent). Such a file is refused, not rewritten (7.32.1).
+int test_create_agent_refuses_to_drop_keys() {
+    fs::path dir = fs::temp_directory_path() / "funes_test_agents_keys";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    ToolRegistry reg;
+    reg.add({"recall", "recall stuff", {{"type","object"},{"properties",json::object()}}, ok_handler});
+    int reload_calls = 0;
+    register_agent_builder(reg, dir.string(), [&reload_calls] { ++reload_calls; });
+    ToolContext ctx{"a", "s"};
+
+    const std::string original =
+        "name: mailbox\ndescription: d\nshared_identity: true\n"
+        "tools: [recall]\nsystem_prompt: p\n";
+    std::ofstream(dir / "mailbox.yaml") << original;
+    auto res = reg.call("create_agent", {
+        {"name", "mailbox"}, {"description", "d2"}, {"system_prompt", "p2"},
+        {"tools", json::array({"recall"})}, {"overwrite", true}
+    }, ctx);
+    CHECK(res.error);
+    CHECK(res.text.find("shared_identity") != std::string::npos);
+    CHECK(reload_calls == 0);
+    {
+        std::ifstream in(dir / "mailbox.yaml");
+        std::string now((std::istreambuf_iterator<char>(in)), {});
+        CHECK(now == original);
+    }
+
+    // An MCP server written as a map (command, access:, env:) cannot be
+    // passed back as a URL string either.
+    std::ofstream(dir / "stdio.yaml") <<
+        "name: stdio\ndescription: d\ntools: [recall]\nsystem_prompt: p\n"
+        "mcp_servers:\n  - command: [srv]\n    access: {read: [/x]}\n";
+    res = reg.call("create_agent", {
+        {"name", "stdio"}, {"description", "d2"}, {"system_prompt", "p2"},
+        {"tools", json::array({"recall"})}, {"overwrite", true}
+    }, ctx);
+    CHECK(res.error);
+    CHECK(res.text.find("mcp_servers") != std::string::npos);
+
+    // A file holding only what create_agent writes is still rewritten.
+    std::ofstream(dir / "plain.yaml") <<
+        "name: plain\ndescription: d\nmodel: default\ntool_choice: auto\n"
+        "tools: [recall]\nmax_steps: 8\ncontext_limit: 8192\nsystem_prompt: p\n";
+    res = reg.call("create_agent", {
+        {"name", "plain"}, {"description", "d2"}, {"system_prompt", "p2"},
+        {"tools", json::array({"recall"})}, {"overwrite", true}
+    }, ctx);
+    CHECK(!res.error);
+    CHECK(reload_calls == 1);
+
+    fs::remove_all(dir);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_list_tools();
     rc |= test_create_tool();
     rc |= test_create_agent();
+    rc |= test_create_agent_refuses_to_drop_keys();
     rc |= test_env_placeholders_never_reach_the_url();
     if (rc == 0) std::cout << "test_meta_tools: all tests passed\n";
     return rc;
