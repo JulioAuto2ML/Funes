@@ -129,6 +129,9 @@ The tool system enforces security at multiple layers:
   the server's own — no `FUNES_*`, no key or token from `funes.local` reaches a
   script, a shell command or an MCP stdio server unless the operator names it
   in `FUNES_CHILD_ENV` or the manifest/agent YAML passes it explicitly.
+  And only fds 0, 1, 2 (7.32.1): stdin is `/dev/null`, the pipes are
+  `O_CLOEXEC`, and the child (and the `funes _exec` trampoline) closes every
+  fd above 2 — before, a sandboxed script held every pooled MCP server's stdin.
 - **Outbound URLs** (`net_guard.cpp`): the private-host check resolves the name
   and judges every address; redirects are followed by hand so each hop is
   checked; unresolvable names are refused. The connection is pinned to the

@@ -283,6 +283,11 @@ add_executable(test_mcp_pool test_mcp_pool.cpp)
 target_link_libraries(test_mcp_pool PRIVATE funes_core)
 add_test(NAME mcp_pool COMMAND test_mcp_pool)
 
+# No fd but 0, 1, 2 reaches a child — not a pooled MCP server's pipes.
+add_executable(test_fd_inherit test_fd_inherit.cpp)
+target_link_libraries(test_fd_inherit PRIVATE funes_core)
+add_test(NAME fd_inherit COMMAND test_fd_inherit)
+
 add_executable(test_effects test_effects.cpp)
 target_link_libraries(test_effects PRIVATE funes_core)
 add_test(NAME effects COMMAND test_effects)

@@ -124,6 +124,14 @@ void set_trampoline(const std::string& exe);
 // direct exec failure has always had.
 int trampoline_main(int argc, char** argv);
 
+// Close every fd above 2 (close_range, or a loop to RLIMIT_NOFILE where the
+// kernel has none). Async-signal-safe: called in a fork child before exec and
+// first thing in the trampoline. Every fd the server holds — a pooled MCP
+// server's stdin, another run's output pipe, a SQLite handle — is otherwise
+// open in whatever program a model starts, and Landlock does not look at
+// fds a process already has (7.32.1).
+void close_fds_above_stdio() noexcept;
+
 // The environment a child process gets. An *allowlist* over the server's own
 // environment, not a copy of it, because until 7.8 funes_config.h loaded
 // config/funes.local into the process environment at startup: every secret the

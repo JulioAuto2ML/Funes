@@ -10,10 +10,14 @@ self-contained -- no package manager, no network fetch during `cmake`.
 | `sqlite/` | SQLite amalgamation + [sqlite-vec](https://github.com/asg017/sqlite-vec) | Built as a static library with `SQLITE_CORE` so the vector extension is compiled in, not loaded at runtime. |
 | `cpp-mcp/` | C++ MCP client library | Provides `httplib.h` (HTTP server + client), `json.hpp` (nlohmann/json), and the MCP SSE/stdio client used to connect to external tool servers. |
 
-`cpp-mcp/` carries one Funes patch beyond upstream: `stdio_client::
-set_environment_filter`, the hook through which the core hands a spawned MCP
-server an allowlisted environment instead of the process's own (see
-`src/core/tools/process_runner.h`).
+`cpp-mcp/` carries Funes patches beyond upstream, each marked "Funes patch"
+in the source: `stdio_client::set_environment_filter`, the hook through which
+the core hands a spawned MCP server an allowlisted environment instead of the
+process's own (see `src/core/tools/process_runner.h`); the launch wrapper and
+dead-server handling the MCP pool leans on (7.10); and, since 7.32.1, its
+stdio pipes are made `O_CLOEXEC` and the child closes every fd above 2 before
+exec — before that every later child of the server inherited a pooled MCP
+server's stdin (`tests/test_fd_inherit.cpp`).
 
 ## Build integration
 

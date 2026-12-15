@@ -19,6 +19,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #endif
 
 #include <cstring>
@@ -347,13 +349,15 @@ bool stdio_client::start_server_process() {
     
 #else
     // POSIX implementation
-    // Create pipes
-    if (pipe(stdin_pipe_) == -1) {
+    // Create pipes. Funes patch: O_CLOEXEC, so no other child the server
+    // starts (a sandboxed script, another MCP server) inherits this server's
+    // stdin; dup2 below clears the flag on the child's own 0 and 1.
+    if (pipe2(stdin_pipe_, O_CLOEXEC) == -1) {
         LOG_ERROR("Failed to create stdin pipe: ", strerror(errno));
         return false;
     }
     
-    if (pipe(stdout_pipe_) == -1) {
+    if (pipe2(stdout_pipe_, O_CLOEXEC) == -1) {
         LOG_ERROR("Failed to create stdout pipe: ", strerror(errno));
         close(stdin_pipe_[0]);
         close(stdin_pipe_[1]);
@@ -452,6 +456,20 @@ bool stdio_client::start_server_process() {
         // Close already redirected file descriptors
         close(stdin_pipe_[0]);
         close(stdout_pipe_[1]);
+
+        // Funes patch: and every other fd the server holds, CLOEXEC or not.
+        {
+#ifdef SYS_close_range
+            if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
+#endif
+            {
+                struct rlimit rl{};
+                int max_fd = 65536;
+                if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)
+                    max_fd = rl.rlim_cur < (1u << 20) ? static_cast<int>(rl.rlim_cur) : (1 << 20);
+                for (int fd = 3; fd < max_fd; ++fd) close(fd);
+            }
+        }
         
         // Set non-blocking mode
         // int flags = fcntl(STDIN_FILENO, F_GETFL, 0);

@@ -19,6 +19,8 @@
 #include <fstream>
 #include <poll.h>
 #include <sstream>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -156,24 +158,32 @@ Result run_forked(const std::vector<std::string>& argv, std::vector<std::string>
 
     // outfd carries stdout; errfd carries stderr only when the caller asked
     // for them apart, and is otherwise the same pipe (one fd, two dup2s).
+    // O_CLOEXEC (7.32.1): a concurrent run's child, forked between this
+    // pipe2 and our close, would otherwise hold this run's output pipe —
+    // close_fds_above_stdio covers our own child, this covers everyone else's.
     int outfd[2];
-    if (pipe(outfd) != 0) {
+    if (pipe2(outfd, O_CLOEXEC) != 0) {
         result.output = "pipe() failed";
         return result;
     }
     int errfd[2] = {outfd[0], outfd[1]};
-    if (split && pipe(errfd) != 0) {
+    if (split && pipe2(errfd, O_CLOEXEC) != 0) {
         close(outfd[0]);
         close(outfd[1]);
         result.output = "pipe() failed";
         return result;
     }
+    // stdin is /dev/null, not the server's own: a program that reads it (a
+    // pager, a prompt) gets EOF instead of blocking until the timeout, or
+    // reading a terminal Funes was started from.
+    const int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
 
     const pid_t pid = fork();
     if (pid < 0) {
         close(outfd[0]);
         close(outfd[1]);
         if (split) { close(errfd[0]); close(errfd[1]); }
+        if (devnull >= 0) close(devnull);
         result.output = "fork() failed";
         return result;
     }
@@ -181,12 +191,12 @@ Result run_forked(const std::vector<std::string>& argv, std::vector<std::string>
     if (pid == 0) {
         // Child: own process group so a timeout can kill the whole tree,
         // stdout and stderr go to their pipe(s), cwd is set before exec.
+        // dup2 clears O_CLOEXEC on 0, 1 and 2; everything above is closed.
         setpgid(0, 0);
+        if (devnull >= 0) dup2(devnull, STDIN_FILENO);
         dup2(outfd[1], STDOUT_FILENO);
         dup2(errfd[1], STDERR_FILENO);
-        close(outfd[0]);
-        close(outfd[1]);
-        if (split) { close(errfd[0]); close(errfd[1]); }
+        close_fds_above_stdio();
         if (::chdir(cwd.c_str()) != 0) _exit(126);
         // execvp resolves argv[0] against the parent's PATH (the one it was
         // started with), then the child runs with the filtered block.
@@ -197,6 +207,7 @@ Result run_forked(const std::vector<std::string>& argv, std::vector<std::string>
 
     // Parent.
     setpgid(pid, pid);  // avoid a race with the child's own setpgid call
+    if (devnull >= 0) close(devnull);
     close(outfd[1]);
     if (split) close(errfd[1]);
     for (int fd : {outfd[0], split ? errfd[0] : -1}) {
@@ -326,9 +337,26 @@ std::vector<std::string> child_environment(
 
 void set_trampoline(const std::string& exe) { g_trampoline = exe; }
 
+void close_fds_above_stdio() noexcept {
+#ifdef SYS_close_range
+    if (::syscall(SYS_close_range, 3U, ~0U, 0U) == 0) return;
+#endif
+    // Kernels before 5.9: every fd up to the limit, which is what close_range
+    // does in one call. getrlimit is a plain syscall, safe after fork.
+    struct rlimit rl{};
+    int max_fd = 65536;
+    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)
+        max_fd = static_cast<int>(std::min<rlim_t>(rl.rlim_cur, 1u << 20));
+    for (int fd = 3; fd < max_fd; ++fd) ::close(fd);
+}
+
 int trampoline_main(int argc, char** argv) {
     // funes _exec [--cgroup=DIR] [--sandbox --ro=P --rx=P --rw=P --connect=N]
     //             -- PROGRAM ARGS...
+    // Nothing the parent held reaches the program, whoever forked us (the
+    // vendored MCP client as well as run_forked). The trampoline opens what
+    // it needs itself, after this.
+    close_fds_above_stdio();
     std::string cgroup, observe_to;
     bool sandboxed = false;
     funes::sandbox::Policy policy;
