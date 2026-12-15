@@ -338,24 +338,7 @@ async function startAuthFlow(message) {
   }
 }
 
-/* ── tiny markdown (escape first, then decorate) ─────────────────────────── */
-
-function escapeHtml(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-function renderMarkdown(text) {
-  let html = escapeHtml(text);
-  // fenced code blocks
-  html = html.replace(/```([\s\S]*?)```/g,
-    (_, code) => '<pre><code>' + code.replace(/^\w*\n/, '') + '</code></pre>');
-  html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-  html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,;:!?]|$)/g, '$1<em>$2</em>');
-  html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  return html;
-}
+/* ── tiny markdown: escapeHtml / renderMarkdown live in markdown.js ───────── */
 
 /* ── chat rendering ──────────────────────────────────────────────────────── */
 

@@ -317,6 +317,8 @@ add_test(NAME practice_tools COMMAND test_practice_tools ${CMAKE_SOURCE_DIR}/pra
 find_program(NODE_BIN node)
 if(NODE_BIN)
     add_test(NAME practice_ui COMMAND ${NODE_BIN} ${CMAKE_SOURCE_DIR}/tests/ui/test_practice.js)
+    # The chat's markdown (ui/markdown.js): model text never becomes markup.
+    add_test(NAME markdown_ui COMMAND ${NODE_BIN} ${CMAKE_SOURCE_DIR}/tests/ui/test_markdown.js)
 endif()
 
 add_executable(test_llm_maintenance test_llm_maintenance.cpp)

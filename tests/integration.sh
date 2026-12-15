@@ -456,6 +456,11 @@ OUT=$(curl -s "$BASE/api/status")
 check "status ok"        "$OUT" '"ok":true'
 check "semantic memory"  "$OUT" '"semantic_memory":true'
 
+echo "— the UI carries a Content-Security-Policy"
+OUT=$(command curl -s -D - -o /dev/null "$BASE/index.html")
+check "UI has a CSP"          "$OUT" "Content-Security-Policy: default-src 'self'; script-src 'self'"
+check "UI forbids plugins"    "$OUT" "object-src 'none'"
+
 echo "— agents"
 OUT=$(curl -s "$BASE/api/agents")
 check "funes agent listed"      "$OUT" '"funes"'

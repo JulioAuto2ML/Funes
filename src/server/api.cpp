@@ -46,6 +46,11 @@ constexpr size_t MAX_IMAGE_BASE64_BYTES = 8 * 1024 * 1024;  // ~6 MB raw
 constexpr size_t MAX_IMAGES_PER_MESSAGE = 4;
 constexpr int    PDF_UPLOAD_TIMEOUT_S   = 15;
 
+constexpr const char* kUiContentSecurityPolicy =
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
 constexpr size_t MAX_BATCH_BYTES        = 50 * 1024 * 1024;  // total per batch request
 constexpr size_t MAX_BATCH_FILES        = 100;
 
@@ -1334,6 +1339,14 @@ void FunesApi::mount(httplib::Server& srv) {
     // ── static UI ─────────────────────────────────────────────────────────────
     if (!ui_dir_.empty() && fs::exists(ui_dir_)) {
         srv.set_mount_point("/", ui_dir_);
+        // The UI loads only its own files (7.32.1): no inline script, style
+        // or handler runs, so an injection the markdown renderer missed is
+        // inert. img-src allows data: for attachment thumbnails and the
+        // favicon; style-src 'self' still lets app.js set element.style.
+        srv.set_file_request_handler([](const httplib::Request&, httplib::Response& res) {
+            res.set_header("Content-Security-Policy", kUiContentSecurityPolicy);
+            res.set_header("X-Content-Type-Options", "nosniff");
+        });
     } else {
         srv.Get("/", [](const httplib::Request&, httplib::Response& res) {
             res.set_content("Funes is running, but the ui/ directory was not found. "

@@ -1,7 +1,10 @@
 # ui/
 
 The web frontend. Three files, no build step, no dependencies, no framework.
-Served as static files by the C++ server at `/*`.
+Served as static files by the C++ server at `/*`, with a
+`Content-Security-Policy` that allows only these files' own scripts and
+styles (7.32.1) — so no inline `<script>`, `<style>`, `style="…"` or `on…=`
+attribute may be added here; set `element.style` from JS instead.
 
 ## Files
 
@@ -9,6 +12,7 @@ Served as static files by the C++ server at `/*`.
 |---|---|
 | `index.html` | Single-page app shell |
 | `app.js` | All client logic (~743 lines) |
+| `markdown.js` | The chat's markdown: escapes every quote, links only http(s) URLs parsed by `new URL()` (`tests/ui/test_markdown.js`) |
 | `style.css` | All styling |
 | `practice/pitch.js` | Pitch detection (YIN) for the practice view |
 | `practice/score.js` | Scoring a repetition against its notes |
