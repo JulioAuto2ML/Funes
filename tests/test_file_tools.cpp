@@ -288,9 +288,58 @@ int test_list_files() {
     return 0;
 }
 
+// An upload is written by the server, which is in no sandbox: a symlink the
+// person's shell or a script left in their workspace must not carry it
+// outside (7.32.1). Before, /api/upload-batch wrote through ws/<folder>/<name>
+// with std::ofstream, following a planted `uploads -> /elsewhere` or
+// `notes.txt -> ~/.bashrc`.
+int test_write_confined_refuses_links() {
+    const fs::path base = fs::temp_directory_path() / "funes_test_write_confined";
+    fs::remove_all(base);
+    const fs::path ws = base / "ws";
+    const fs::path outside = base / "outside";
+    fs::create_directories(ws);
+    fs::create_directories(outside);
+    std::ofstream(outside / "victim.txt") << "original";
+
+    std::string err;
+    // The ordinary cases work: a new folder, a new file, an overwrite.
+    CHECK(funes::fsguard::write_confined(ws, "uploads", "a.txt", "one", err));
+    CHECK(funes::fsguard::write_confined(ws, "uploads", "a.txt", "two", err));
+    CHECK(funes::fsguard::write_confined(ws, "", "top.txt", "x", err));
+    {
+        std::ifstream in(ws / "uploads" / "a.txt");
+        std::string got((std::istreambuf_iterator<char>(in)), {});
+        CHECK(got == "two");
+    }
+
+    // A folder that is a symlink out of the workspace.
+    fs::create_directory_symlink(outside, ws / "linked");
+    CHECK(!funes::fsguard::write_confined(ws, "linked", "victim.txt", "pwned", err));
+    CHECK(!err.empty());
+    CHECK(!funes::fsguard::write_confined(ws, "linked", "new.txt", "pwned", err));
+    CHECK(!fs::exists(outside / "new.txt"));
+
+    // A file that is a symlink out of the workspace.
+    fs::create_symlink(outside / "victim.txt", ws / "uploads" / "b.txt");
+    CHECK(!funes::fsguard::write_confined(ws, "uploads", "b.txt", "pwned", err));
+    CHECK(!funes::fsguard::write_confined(ws, "", "../outside/victim.txt", "pwned", err));
+
+    // A hard link to a file elsewhere is the same write by another name.
+    fs::create_hard_link(outside / "victim.txt", ws / "uploads" / "c.txt");
+    CHECK(!funes::fsguard::write_confined(ws, "uploads", "c.txt", "pwned", err));
+
+    std::ifstream in(outside / "victim.txt");
+    std::string got((std::istreambuf_iterator<char>(in)), {});
+    CHECK(got == "original");
+    fs::remove_all(base);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_fs_guard();
+    rc |= test_write_confined_refuses_links();
     rc |= test_read_write_file();
     rc |= test_list_files();
     rc |= test_pdf_extraction();

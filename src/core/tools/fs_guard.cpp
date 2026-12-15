@@ -3,6 +3,11 @@
 // =============================================================================
 
 #include "fs_guard.h"
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -51,6 +56,78 @@ std::optional<fs::path> resolve(const fs::path& workspace_dir, const std::string
     if (first == "..") return std::nullopt;
 
     return resolved;
+}
+
+namespace {
+
+struct Fd {
+    int fd = -1;
+    explicit Fd(int f) : fd(f) {}
+    ~Fd() { if (fd >= 0) ::close(fd); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+};
+
+bool one_component(const std::string& s) {
+    return !s.empty() && s != "." && s != ".." && s.find('/') == std::string::npos
+        && s.find('\0') == std::string::npos;
+}
+
+} // namespace
+
+bool write_confined(const fs::path& workspace_dir, const std::string& folder,
+                    const std::string& name, const std::string& content, std::string& err) {
+    if (!one_component(name) || (!folder.empty() && !one_component(folder))) {
+        err = "invalid file or folder name";
+        return false;
+    }
+    Fd root(::open(workspace_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (root.fd < 0) { err = std::string("workspace: ") + std::strerror(errno); return false; }
+
+    int dir_fd = root.fd;
+    Fd sub(-1);
+    if (!folder.empty()) {
+        if (::mkdirat(root.fd, folder.c_str(), 0755) != 0 && errno != EEXIST) {
+            err = std::string("could not create folder: ") + std::strerror(errno);
+            return false;
+        }
+        // O_NOFOLLOW: a symlinked folder fails here (ELOOP/ENOTDIR).
+        sub.fd = ::openat(root.fd, folder.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (sub.fd < 0) {
+            err = "folder '" + folder + "' is not a plain directory (a link?)";
+            return false;
+        }
+        dir_fd = sub.fd;
+    }
+
+    // No O_TRUNC yet: the file is checked before anything in it changes.
+    Fd file(::openat(dir_fd, name.c_str(),
+                     O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0644));
+    if (file.fd < 0) {
+        err = "'" + name + "' cannot be written (a link?): " + std::strerror(errno);
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+        err = "'" + name + "' is not a plain file with a single link";
+        return false;
+    }
+    if (::ftruncate(file.fd, 0) != 0) {
+        err = std::string("could not write: ") + std::strerror(errno);
+        return false;
+    }
+    size_t off = 0;
+    while (off < content.size()) {
+        const ssize_t n = ::write(file.fd, content.data() + off, content.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = std::string("could not write: ") + std::strerror(errno);
+            return false;
+        }
+        off += static_cast<size_t>(n);
+    }
+    return true;
 }
 
 } // namespace funes::fsguard

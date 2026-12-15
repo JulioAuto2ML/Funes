@@ -52,4 +52,15 @@ std::filesystem::path workspace_for(const std::filesystem::path& root,
 std::optional<std::filesystem::path> resolve(const std::filesystem::path& workspace_dir,
                                               const std::string& user_path);
 
+// Writes `content` to <workspace_dir>/<folder>/<name> (folder may be empty,
+// and is created if missing; both must be single path components), never
+// following a symlink on the way and refusing a target that is not a plain
+// file with one link (7.32.1). For writes the server makes itself — uploads —
+// outside any sandbox: a link left in the workspace by the person's shell or a
+// script would otherwise carry the write anywhere the server can reach.
+// Returns false with `err` set when refused or failed.
+bool write_confined(const std::filesystem::path& workspace_dir,
+                    const std::string& folder, const std::string& name,
+                    const std::string& content, std::string& err);
+
 } // namespace funes::fsguard

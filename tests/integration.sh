@@ -1047,6 +1047,25 @@ check "image upload mime type" "$OUT" '"mime_type":"image/png"'
 check "image upload has data"  "$OUT" '"data":"iVBOR'
 rm -f "$PNG_FILE"
 
+echo "— an upload never writes through a link (7.32.1)"
+# The server writes uploads outside any sandbox; a symlink left in the
+# workspace (by the person's shell, or a script) must not redirect it.
+UPLOAD_WS=$(dirname "$(ls -d "$WORKSPACE"/*/ | head -1)/x")
+UPLOAD_OUT=$(mktemp -d /tmp/funes_it_outside_XXXX)
+echo "original" > "$UPLOAD_OUT/victim.txt"
+ln -s "$UPLOAD_OUT" "$UPLOAD_WS/linkdir"
+LINK_FILE=$(mktemp -d /tmp/funes_it_up_XXXX)
+echo "pwned" > "$LINK_FILE/victim.txt"
+OUT=$(curl -s -F "folder=linkdir" -F "file=@$LINK_FILE/victim.txt" "$BASE/api/upload-batch")
+check "upload into a symlinked folder skipped" "$OUT" 'could not write'
+check "symlinked folder target untouched" "$(cat "$UPLOAD_OUT/victim.txt")" 'original'
+mkdir -p "$UPLOAD_WS/realdir"
+ln -s "$UPLOAD_OUT/victim.txt" "$UPLOAD_WS/realdir/victim.txt"
+OUT=$(curl -s -F "folder=realdir" -F "file=@$LINK_FILE/victim.txt" "$BASE/api/upload-batch")
+check "upload onto a symlinked file skipped" "$OUT" 'could not write'
+check "symlinked file target untouched" "$(cat "$UPLOAD_OUT/victim.txt")" 'original'
+rm -rf "$UPLOAD_OUT" "$LINK_FILE" "$UPLOAD_WS/linkdir" "$UPLOAD_WS/realdir"
+
 echo "— chat with an image attachment"
 IMG_B64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 OUT=$(curl -s -N -X POST "$BASE/api/chat" \

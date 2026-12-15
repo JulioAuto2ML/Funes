@@ -1202,12 +1202,10 @@ void FunesApi::mount(httplib::Server& srv) {
 
         const fs::path workspace =
             funes::fsguard::workspace_for(workspace_dir_, user->id, "");
-        const fs::path dest_dir = workspace / folder;
-
-        std::error_code ec;
-        fs::create_directories(dest_dir, ec);
-        if (ec)
-            return json_error(res, 500, "Could not create folder: " + ec.message());
+        // Written by write_confined, never through a symlink or hard link
+        // (7.32.1): the server writes these outside any sandbox, and a link
+        // left in the workspace by the person's shell or a script would
+        // otherwise carry the write anywhere the server can reach.
 
         json files_arr = json::array();
         json skipped_arr = json::array();
@@ -1223,14 +1221,11 @@ void FunesApi::mount(httplib::Server& srv) {
                 continue;
             }
 
-            const fs::path dest = dest_dir / name;
-            std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                skipped_arr.push_back({{"filename", name}, {"reason", "could not write"}});
+            std::string write_err;
+            if (!funes::fsguard::write_confined(workspace, folder, name, f.content, write_err)) {
+                skipped_arr.push_back({{"filename", name}, {"reason", "could not write: " + write_err}});
                 continue;
             }
-            out << f.content;
-            out.close();
 
             const std::string mime = funes::detect_image_mime(f.content);
             const bool is_image = !mime.empty();
@@ -1279,10 +1274,10 @@ void FunesApi::mount(httplib::Server& srv) {
             funes::fsguard::workspace_for(workspace_dir_, user->id, "");
         fs::path dest = workspace / safe_name;
 
-        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-        if (!out) return json_error(res, 500, "Could not save upload");
-        out << file.content;
-        out.close();
+        // Never through a link (write_confined, 7.32.1; see upload-batch).
+        std::string write_err;
+        if (!funes::fsguard::write_confined(workspace, "", safe_name, file.content, write_err))
+            return json_error(res, 500, "Could not save upload: " + write_err);
 
         const std::string image_mime = funes::detect_image_mime(file.content);
         if (!image_mime.empty()) {
