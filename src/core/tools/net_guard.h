@@ -21,8 +21,11 @@ struct ParsedUrl {
     std::string path  = "/";
 };
 
-// Only http:// and https:// are accepted.
+// Only http:// and https:// are accepted, at most kMaxUrlBytes, a port in
+// 1-65535, no whitespace or control characters; a fragment is dropped.
+constexpr size_t kMaxUrlBytes = 8192;
 bool parse_http_url(const std::string& url, ParsedUrl& out);
+
 
 // Decided on what the name resolves to, not on how it is spelled — see the
 // comment in net_guard.cpp for what the literal-matching version let through.

@@ -6,6 +6,7 @@
 #include "page_text.h"
 #include "../text_utils.h"
 #include "net_guard.h"
+#include "bounded_fetch.h"
 #include "httplib.h"
 #include <algorithm>
 #include <cctype>
@@ -165,6 +166,16 @@ std::string rewrite_reddit(const std::string& url) {
     return url;
 }
 
+namespace {
+httplib::Request get_request(const std::string& path, const httplib::Headers& headers) {
+    httplib::Request req;
+    req.method  = "GET";
+    req.path    = path;
+    req.headers = headers;
+    return req;
+}
+} // namespace
+
 Page fetch_readable(const std::string& url) {
     std::string effective_url = rewrite_reddit(url);
 
@@ -184,7 +195,13 @@ Page fetch_readable(const std::string& url) {
     // Redirects are followed here, not by httplib, so that every hop goes
     // through the same private-host check as the first URL. See
     // net_guard.h::resolve_location for the hole this closes.
+    //
+    // One byte cap and one deadline for the whole fetch, every hop included
+    // (7.32.1, bounded_fetch.h): before, the body was read whole, unbounded,
+    // and only each read had a timeout.
     httplib::Result res;
+    std::string body;
+    funes::net::ResponseLimits limits = funes::net::default_response_limits();
     ParsedUrl parsed;
     for (int hop = 0; ; ++hop) {
         if (!funes::net::parse_http_url(effective_url, parsed))
@@ -203,14 +220,14 @@ Page fetch_readable(const std::string& url) {
             cli.set_connection_timeout(10);
             cli.set_read_timeout(20);
             cli.set_follow_location(false);
-            res = cli.Get(parsed.path.c_str(), headers);
+            res = funes::net::send_bounded(cli, get_request(parsed.path, headers), body, limits);
         } else {
             httplib::Client cli(parsed.host, parsed.port);
             funes::net::pin_address(cli, parsed.host, checked);
             cli.set_connection_timeout(10);
             cli.set_read_timeout(20);
             cli.set_follow_location(false);
-            res = cli.Get(parsed.path.c_str(), headers);
+            res = funes::net::send_bounded(cli, get_request(parsed.path, headers), body, limits);
         }
 
         if (!res) break;
@@ -227,6 +244,13 @@ Page fetch_readable(const std::string& url) {
         effective_url = next;
     }
 
+    if (limits.too_large)
+        return {"", "Fetch failed: " + effective_url + " is larger than " +
+                    std::to_string(limits.max_bytes) + " bytes (FUNES_FETCH_MAX_BYTES); not read."};
+    if (limits.too_slow)
+        return {"", "Fetch failed: " + effective_url + " did not finish within " +
+                    std::to_string(funes::net::deadline_seconds_setting()) +
+                    " seconds (FUNES_FETCH_DEADLINE_SECONDS)."};
     if (!res)
         return {"", "Fetch failed: connection error for " + effective_url};
     if (res->status != 200)
@@ -235,11 +259,11 @@ Page fetch_readable(const std::string& url) {
     const std::string content_type = res->get_header_value("Content-Type");
     std::string text;
     if (content_type.find("text/html") != std::string::npos || content_type.empty()) {
-        text = html_to_text(res->body);
+        text = html_to_text(body);
     } else if (content_type.find("text/") != std::string::npos
                || content_type.find("json") != std::string::npos
                || content_type.find("xml") != std::string::npos) {
-        text = res->body;
+        text = std::move(body);
     } else {
         return {"", "Unsupported content type '" + content_type + "' for " + effective_url};
     }

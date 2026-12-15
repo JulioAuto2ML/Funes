@@ -11,6 +11,7 @@
 #include "tools.h"
 #include "tools/net_guard.h"
 #include "tools/page_text.h"
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -317,8 +318,87 @@ int test_connection_is_pinned_to_checked_address() {
     return 0;
 }
 
+// 7.32.1: parse_http_url ran std::regex over the model's URL, and
+// libstdc++'s regex recurses per character — a 30-40 KB path overflowed the
+// stack and took the whole server down. A port too big for an int threw out
+// of std::stoi. Now it is parsed by hand, the URL capped at 8 KB, the port
+// 1-65535.
+int test_url_parsing_is_bounded() {
+    using funes::net::ParsedUrl;
+    using funes::net::parse_http_url;
+    ParsedUrl u;
+    CHECK(parse_http_url("https://example.com:8443/a/b?x=1", u));
+    CHECK(u.https && u.host == "example.com" && u.port == 8443 && u.path == "/a/b?x=1");
+    CHECK(parse_http_url("http://example.com", u));
+    CHECK(!u.https && u.port == 80 && u.path == "/");
+    CHECK(parse_http_url("https://example.com?q=1", u) && u.path == "/?q=1");
+    CHECK(parse_http_url("https://example.com/p#section", u) && u.path == "/p");   // fragment is not sent
+    CHECK(!parse_http_url("ftp://example.com/", u));
+    CHECK(!parse_http_url("https:///nohost", u));
+    CHECK(!parse_http_url("https://example.com:0/", u));
+    CHECK(!parse_http_url("https://example.com:65536/", u));
+    CHECK(!parse_http_url("https://example.com:99999999999/", u));
+    CHECK(!parse_http_url("https://example.com:/", u));
+    CHECK(!parse_http_url("https://example.com:80x/", u));
+    CHECK(!parse_http_url("https://exa mple.com/", u));
+    CHECK(!parse_http_url("https://example.com/a\r\nX-Injected: 1", u));
+    const std::string huge = "https://example.com/" + std::string(40000, 'a');
+    CHECK(!parse_http_url(huge, u));                              // and the process is still here
+    CHECK(parse_http_url("https://example.com/" + std::string(8000, 'a'), u));
+    std::cout << "  ok: URLs are parsed by hand, capped, and ports checked\n";
+    return 0;
+}
+
+// 7.32.1: a page that never ends (or drips) used to be read whole into
+// memory before the 8 KB cut, with only per-read timeouts — a prompt-injected
+// web_fetch could OOM the server or pin a worker forever.
+int test_fetch_has_a_size_cap_and_a_deadline() {
+    setenv("FUNES_ALLOW_LOCAL_FETCH", "1", 1);
+    setenv("FUNES_FETCH_MAX_BYTES", "200000", 1);
+    setenv("FUNES_FETCH_DEADLINE_SECONDS", "3", 1);
+    httplib::Server srv;
+    srv.Get("/endless", [](const httplib::Request&, httplib::Response& res) {
+        res.set_chunked_content_provider("text/plain", [](size_t, httplib::DataSink& sink) {
+            static const std::string chunk(64 * 1024, 'z');
+            return sink.write(chunk.data(), chunk.size());
+        });
+    });
+    srv.Get("/drip", [](const httplib::Request&, httplib::Response& res) {
+        res.set_chunked_content_provider("text/plain", [](size_t, httplib::DataSink& sink) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            return sink.write("d", 1);
+        });
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    std::thread th([&] { srv.listen_after_bind(); });
+    for (int i = 0; i < 50 && !srv.is_running(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    struct ServerGuard {
+        httplib::Server& srv;
+        std::thread& th;
+        ~ServerGuard() { srv.stop(); if (th.joinable()) th.join(); }
+    } guard{srv, th};
+    const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+    auto t0 = std::chrono::steady_clock::now();
+    const auto endless = funes::web::fetch_readable(base + "/endless");
+    CHECK(!endless.error.empty());
+    CHECK(endless.error.find("larger than") != std::string::npos);
+    const auto drip = funes::web::fetch_readable(base + "/drip");
+    const auto took = std::chrono::steady_clock::now() - t0;
+    CHECK(!drip.error.empty());
+    CHECK(drip.error.find("did not finish within") != std::string::npos);
+    CHECK(took < std::chrono::seconds(15));
+    unsetenv("FUNES_FETCH_MAX_BYTES");
+    unsetenv("FUNES_FETCH_DEADLINE_SECONDS");
+    std::cout << "  ok: an endless body is cut at the cap, a dripping one at the deadline\n";
+    return 0;
+}
+
 int main() {
     int rc = 0;
+    rc |= test_url_parsing_is_bounded();
+    rc |= test_fetch_has_a_size_cap_and_a_deadline();
     rc |= test_non_utf8_response_does_not_crash();
     rc |= test_large_inline_script_does_not_crash();
     rc |= test_boilerplate_landmarks_are_dropped();

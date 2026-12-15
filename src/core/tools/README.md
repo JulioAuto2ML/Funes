@@ -59,7 +59,8 @@ through `src/core/extension.h`'s queue. `docs/julio-README.md` documents them.
 | File | Purpose |
 |---|---|
 | `fs_guard.h/cpp` | Filesystem path confinement plus `workspace_for`, the single resolver for which directory a call operates in (`<root>/<user_id>`, with an agent's own `workspace_dir` nested inside when relative). Catches `..` traversal, symlinks, absolute escapes. Used by read/write_file, shell, and /api/upload -- keep it the only resolver, or the confinement check ends up guarding a different root than the one being written to. |
-| `net_guard.h/cpp` | SSRF protection. Blocks requests to private/loopback hosts. Used by web_fetch and HTTP template tools. |
+| `net_guard.h/cpp` | SSRF protection. Blocks requests to private/loopback hosts. Used by web_fetch and HTTP template tools. URLs are parsed by hand (≤8 KB, port 1–65535; the old `std::regex` overflowed the stack on a 40 KB URL). |
+| `bounded_fetch.h` | Every response is read under a byte cap (`FUNES_FETCH_MAX_BYTES`, 2 MB; 8 KB for HTTP template tools) and one wall-clock deadline across all redirect hops (`FUNES_FETCH_DEADLINE_SECONDS`, 60) — 7.32.1; an endless or dripping body used to fill memory or hold a worker. |
 | `process_runner.h/cpp` | Fork/exec engine with timeout, process-group kill, output cap. Used by execute_shell, read_file (PDF), publish_issue, run_script. Optionally passes extra environment (a script manifest's `env:`, so a credential never enters the model's context) and optionally keeps stderr separate — a script whose stdout is a declared JSON contract must not have it corrupted by a library's deprecation warning. |
 | `tavily.h/cpp` | Tavily Search API HTTP client and `format_hits`. Used by web_search (and by extensions that need the same call). |
 | `parallel_search.h/cpp` | Parallel's search MCP (streamable HTTP) as a web_search backend, reached as a backend rather than an agent MCP server because its tool names clash with the native ones. |

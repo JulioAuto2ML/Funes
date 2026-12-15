@@ -10,19 +10,49 @@
 #include <cstring>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <regex>
 #include <sys/socket.h>
 
 namespace funes::net {
 
 bool parse_http_url(const std::string& url, ParsedUrl& out) {
-    static const std::regex re(R"(^(https?)://([^/:?#]+)(?::(\d+))?([^#]*)?)");
-    std::smatch m;
-    if (!std::regex_match(url, m, re)) return false;
-    out.https = (m[1].str() == "https");
-    out.host  = m[2].str();
-    out.port  = m[3].matched ? std::stoi(m[3].str()) : (out.https ? 443 : 80);
-    out.path  = (m[4].matched && !m[4].str().empty()) ? m[4].str() : "/";
+    // By hand (7.32.1). It was std::regex, which libstdc++ runs recursively,
+    // one frame per character: a 30-40 KB URL from a model overflowed the
+    // stack and killed the server. std::stoi on the port threw past an int.
+    if (url.size() > kMaxUrlBytes) return false;
+    for (const unsigned char c : url)
+        if (c <= 0x20 || c == 0x7f) return false;   // no spaces, no CR/LF into a request line
+    size_t pos;
+    if (url.rfind("https://", 0) == 0)     { out.https = true;  pos = 8; }
+    else if (url.rfind("http://", 0) == 0) { out.https = false; pos = 7; }
+    else return false;
+
+    const size_t host_end = url.find_first_of(":/?#", pos);
+    out.host = url.substr(pos, host_end == std::string::npos ? std::string::npos : host_end - pos);
+    if (out.host.empty()) return false;
+    pos = host_end == std::string::npos ? url.size() : host_end;
+
+    out.port = out.https ? 443 : 80;
+    if (pos < url.size() && url[pos] == ':') {
+        const size_t digits_end = url.find_first_of("/?#", pos + 1);
+        const std::string digits = url.substr(pos + 1, digits_end == std::string::npos
+                                                           ? std::string::npos : digits_end - pos - 1);
+        if (digits.empty() || digits.size() > 5) return false;
+        long port = 0;
+        for (const char c : digits) {
+            if (c < '0' || c > '9') return false;
+            port = port * 10 + (c - '0');
+        }
+        if (port < 1 || port > 65535) return false;
+        out.port = static_cast<int>(port);
+        pos = digits_end == std::string::npos ? url.size() : digits_end;
+    }
+
+    // The fragment is the client's business, never sent (the regex used to
+    // refuse any URL that had one).
+    std::string rest = url.substr(pos);
+    if (const size_t hash = rest.find('#'); hash != std::string::npos) rest.resize(hash);
+    if (rest.empty() || rest[0] == '?') rest = "/" + rest;
+    out.path = rest;
     return true;
 }
 

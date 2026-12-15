@@ -5,6 +5,7 @@
 #include "../funes_config.h"
 #include "http_tool_runtime.h"
 #include "net_guard.h"
+#include "bounded_fetch.h"
 #include "httplib.h"
 #include <cctype>
 #include <cstdlib>
@@ -90,6 +91,21 @@ ToolResult perform_request(const std::string& method, const net::ParsedUrl& url,
     httplib::Result res;
     const char* content_type = "application/json";
 
+    // Read under a cap and a deadline (7.32.1, bounded_fetch.h). Only 8 KB is
+    // ever shown, so nothing past that is read: before, the whole body was
+    // read into memory, unbounded, and then cut.
+    httplib::Request req;
+    req.method  = method;
+    req.path    = url.path;
+    req.headers = headers;
+    if (method == "POST" || method == "PUT" || method == "PATCH") {
+        req.body = body;
+        req.set_header("Content-Type", content_type);
+    }
+    std::string received;
+    net::ResponseLimits limits = net::default_response_limits();
+    limits.max_bytes = MAX_RESPONSE_BYTES;
+
     auto run = [&](auto& cli) {
         net::pin_address(cli, url.host, checked);
         cli.set_connection_timeout(10);
@@ -98,11 +114,7 @@ ToolResult perform_request(const std::string& method, const net::ParsedUrl& url,
         // header names without re-running the private-host check above. An
         // API that answers a redirect is reported as the 3xx it sent.
         cli.set_follow_location(false);
-        if (method == "GET")         return cli.Get(url.path.c_str(), headers);
-        else if (method == "DELETE") return cli.Delete(url.path.c_str(), headers);
-        else if (method == "POST")   return cli.Post(url.path.c_str(), headers, body, content_type);
-        else if (method == "PUT")    return cli.Put(url.path.c_str(), headers, body, content_type);
-        else                          return cli.Patch(url.path.c_str(), headers, body, content_type);
+        return net::send_bounded(cli, req, received, limits);
     };
 
     if (url.https) {
@@ -113,14 +125,21 @@ ToolResult perform_request(const std::string& method, const net::ParsedUrl& url,
         res = run(cli);
     }
 
+    if (limits.too_slow)
+        return {"HTTP request failed: no complete answer within " +
+                    std::to_string(net::deadline_seconds_setting()) +
+                    " seconds (FUNES_FETCH_DEADLINE_SECONDS)", /*error=*/true};
+    if (limits.too_large) {
+        // The response was cut where the cap stopped it; httplib reports the
+        // cancelled read as an error, but the status line had arrived.
+        return {std::string("HTTP response larger than 8 KB; first ") +
+                    std::to_string(received.size()) + " bytes:\n" + received +
+                    "\n[response truncated at 8 KB]", /*error=*/false};
+    }
     if (!res)
         return {"HTTP request failed: connection error", /*error=*/true};
 
-    std::string text = res->body;
-    if (text.size() > MAX_RESPONSE_BYTES) {
-        text.resize(MAX_RESPONSE_BYTES);
-        text += "\n[response truncated at 8 KB]";
-    }
+    std::string text = std::move(received);
     return {"HTTP " + std::to_string(res->status) + "\n" + text, res->status >= 400};
 }
 
