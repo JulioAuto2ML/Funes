@@ -455,6 +455,27 @@ class MainPostsThenComments(unittest.TestCase):
     def record(self):
         return pt.load_posted(self.f.dir, "ai-pulse", DAY)
 
+    def test_a_run_waits_its_turn_and_does_not_post_twice(self):
+        # 7.32.1: an approved retry_post in the cron slot's minute used to
+        # read the record before the other run wrote it, and post again.
+        held = pt.lock_posts(self.f.dir, "ai-pulse", DAY, 0)
+        self.assertIsNotNone(held)
+        wait, pt.LOCK_WAIT_SECONDS = pt.LOCK_WAIT_SECONDS, 0
+        try:
+            fake = FakeRequests()
+            rc, out = self.run_main(fake)
+            self.assertEqual(rc, pt.EXIT_BUSY)
+            self.assertIn("BUSY", out)
+            self.assertEqual(fake.calls, [])
+            held.close()
+            rc, _ = self.run_main(fake)
+            self.assertEqual(rc, 0)
+            rc, out = self.run_main(FakeRequests())   # the second run in line
+            self.assertEqual(rc, 0)
+            self.assertIn("already posted", out)
+        finally:
+            pt.LOCK_WAIT_SECONDS = wait
+
     def test_posts_without_the_link_then_comments_it(self):
         fake = FakeRequests()
         rc, _ = self.run_main(fake)

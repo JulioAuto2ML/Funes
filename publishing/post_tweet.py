@@ -47,8 +47,16 @@ Exit codes:
        re-run the slot, or wait for the next one, to finish it)
     5  uncertain: the post request failed after it may have reached LinkedIn
        (or an earlier attempt did). Not retried without --force.
+    6  busy: another run held this issue's posts for LOCK_WAIT_SECONDS. Nothing
+       was posted.
+
+Runs for one issue take turns (7.32.1): posted/<publication>/<date>.lock is
+flock'ed from reading the posted record to writing it, so an approved
+`retry_post` that lands in the cron slot's minute waits, then finds the slot
+posted, instead of posting it a second time.
 """
 
+import fcntl
 import json
 import os
 import sys
@@ -66,6 +74,10 @@ EXIT_COMMENT_FAILED = 4
 # public. The slot is recorded as uncertain and never posted again without
 # --force — a person looks at the profile first (the token cannot read posts).
 EXIT_UNCERTAIN = 5
+EXIT_BUSY = 6
+# How long a run waits for another run on the same issue before giving up. A
+# post plus its comment retries takes well under a minute.
+LOCK_WAIT_SECONDS = 300
 
 # Seconds to wait before each retry of a comment. LinkedIn can answer 404 for a
 # post it created a second earlier, so a short wait fixes the common failure;
@@ -172,6 +184,25 @@ def save_posted(work_dir: Path, publication: str, target_date: date, record: dic
 # ── The illustration ──────────────────────────────────────────────────────────
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def lock_posts(work_dir: Path, publication: str, target_date: date, wait_s: float):
+    """An exclusive flock on posted/<publication>/<date>.lock, waited for up to
+    wait_s seconds; None if another run still holds it. Held until the file
+    object is closed or the process exits."""
+    path = work_dir / "posted" / publication / f"{target_date.isoformat()}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a")
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                f.close()
+                return None
+            time.sleep(1)
 
 
 def image_path(work_dir: Path, publication: str, target_date: date, slot: int):
@@ -480,6 +511,20 @@ def main_with_args(args):
         print("[DRY RUN] nothing was posted.")
         return 0
 
+    lock = lock_posts(work_dir, publication, target_date, LOCK_WAIT_SECONDS)
+    if lock is None:
+        print(f"BUSY: another run has held {publication} {target_date.isoformat()}'s posts "
+              f"for {LOCK_WAIT_SECONDS}s. Nothing was posted; the next slot will sweep it.")
+        return EXIT_BUSY
+    try:
+        return _post_slot(issue, post_number, text, image, title, work_dir, publication,
+                          target_date, force)
+    finally:
+        lock.close()
+
+
+def _post_slot(issue, post_number, text, image, title, work_dir, publication, target_date,
+               force):
     try:
         posted = load_posted(work_dir, publication, target_date)
     except RuntimeError as e:

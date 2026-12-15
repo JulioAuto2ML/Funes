@@ -1920,6 +1920,14 @@ void MemoryStore::mark_cron_job_running(int64_t id, bool running) {
     s.step();
 }
 
+bool MemoryStore::claim_cron_job(int64_t id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    Stmt s(db_, "UPDATE cron_jobs SET running = 1 WHERE id = ? AND running = 0");
+    s.bind_int64(1, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
 int MemoryStore::clear_stale_cron_runs() {
     std::lock_guard<std::mutex> lock(mu_);
     Stmt s(db_, "UPDATE cron_jobs SET running = 0 WHERE running = 1");

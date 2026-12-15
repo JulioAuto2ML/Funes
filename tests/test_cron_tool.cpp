@@ -187,6 +187,45 @@ int test_run_job_now() {
     return 0;
 }
 
+// A job already running is not started again by run_job_now (7.32.1). It
+// used to set running=1 regardless, run a second copy beside the first — two
+// newsletter runs, two sends — and clear the flag when either finished, so
+// the poller could start a third.
+int test_run_job_now_refuses_a_running_job() {
+    fs::path db = fs::temp_directory_path() / "funes_test_cron_claim.db";
+    fs::remove(db);
+    MemoryStore memory(db.string(), nullptr);
+    AgentDefaults defaults;
+    MemoryStore::CronJob job;
+    job.name = "newsletter"; job.kind = "agent"; job.agent = "researcher";
+    job.task = "publish"; job.schedule = "0 7 * * *";
+    job.user_id = 1; job.next_run_at = 1000;
+    const int64_t id = memory.create_cron_job(job);
+    CHECK(id > 0);
+
+    // The claim is atomic: one caller gets it, the next does not.
+    CHECK(memory.claim_cron_job(id));
+    CHECK(!memory.claim_cron_job(id));
+
+    ToolRegistry reg;
+    auto [ok, output] = funes::cron::run_cron_job_now(
+        memory, reg, defaults, fs::temp_directory_path().string(), find_agent,
+        [](int64_t) { return funes::Permissions::unrestricted(); }, id);
+    CHECK(!ok);
+    CHECK(output.find("already running") != std::string::npos);
+    // The refused call did not clear the flag the running copy owns, and
+    // recorded no run of its own.
+    auto after = memory.get_cron_job(-1, id);
+    CHECK(after && after->running);
+    CHECK(after->last_run_at == 0);
+    // And the poller does not see it as due.
+    CHECK(memory.due_cron_jobs(2000).empty());
+
+    memory.mark_cron_job_running(id, false);
+    CHECK(memory.claim_cron_job(id));
+    return 0;
+}
+
 // ── kind="script" ────────────────────────────────────────────────────────────
 // Unattended deterministic work used to mean kind="shell", so a nightly backup
 // script cost the install FUNES_ALLOW_SHELL — and everything else a shell job
@@ -582,6 +621,7 @@ int main() {
     rc |= test_schedule_job_validation();
     rc |= test_schedule_list_cancel_roundtrip();
     rc |= test_run_job_now();
+    rc |= test_run_job_now_refuses_a_running_job();
     rc |= test_script_jobs();
     rc |= test_shell_jobs_need_execute_shell_permission();
     rc |= test_reschedule_moves_next_run();

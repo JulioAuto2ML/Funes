@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <iostream>
 #include <string>
+#include <unistd.h>
 
 using namespace funes::issue;
 using nlohmann::json;
@@ -924,8 +925,44 @@ int test_one_missing_name_is_a_paraphrase_not_a_rejection() {
     return 0;
 }
 
+// 7.32.1: a send that died at subscriber 40 was "Nothing was sent.", and the
+// model retried it into a duplicate for the first 39.
+int test_a_partial_send_is_not_reported_as_nothing() {
+    const auto partial = publish_exit_outcome(3, "ai-pulse", "2026-12-15", "SUMMARY sent=39 failed=1");
+    CHECK(partial.error);
+    CHECK(partial.text.find("PARTIALLY SENT") != std::string::npos);
+    CHECK(partial.text.find("Nothing was sent") == std::string::npos);
+    CHECK(partial.text.find("sent=39") != std::string::npos);
+    const auto busy = publish_exit_outcome(4, "ai-pulse", "2026-12-15", "");
+    CHECK(busy.nothing_done);
+    CHECK(busy.text.find("already being published") != std::string::npos);
+    const auto sent = publish_exit_outcome(5, "ai-pulse", "2026-12-15", "");
+    CHECK(!sent.error && sent.nothing_done);
+    const auto failed = publish_exit_outcome(1, "ai-pulse", "2026-12-15", "SEND FAILED");
+    CHECK(failed.error);
+    CHECK(failed.text.find("Nothing was sent by this call") != std::string::npos);
+    return 0;
+}
+
+int test_one_publish_per_issue_at_a_time() {
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("funes_issue_lock_" + std::to_string(::getpid())) / "runs" / "p" / "d.lock";
+    {
+        IssueLock first(path);
+        CHECK(first.held());
+        IssueLock second(path);
+        CHECK(!second.held());
+    }
+    IssueLock again(path);
+    CHECK(again.held());
+    std::filesystem::remove_all(path.parent_path().parent_path().parent_path());
+    return 0;
+}
+
 int main() {
     int rc = 0;
+    rc |= test_a_partial_send_is_not_reported_as_nothing();
+    rc |= test_one_publish_per_issue_at_a_time();
     rc |= test_normalize_for_match();
     rc |= test_extract_evidence_finds_matching_sentence();
     rc |= test_extract_evidence_rejects_wrong_page();

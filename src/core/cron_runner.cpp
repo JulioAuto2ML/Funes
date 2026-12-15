@@ -270,15 +270,21 @@ void start_cron_runner(MemoryStore& memory, ToolRegistry& tools,
             std::this_thread::sleep_for(std::chrono::seconds(poll_seconds));
             try {
                 for (const auto& job : memory.due_cron_jobs(time(nullptr))) {
-                    // Marked running synchronously, on the poll thread, before
-                    // the job's own thread even starts — so the next tick
-                    // (however soon) never sees it as due twice.
-                    memory.mark_cron_job_running(job.id, true);
-                    std::thread([&memory, &tools, defaults, workspace_dir, find_agent,
-                                 find_permissions, job] {
-                        execute_and_record(job, tools, memory, defaults, workspace_dir,
-                                           find_agent, find_permissions);
-                    }).detach();
+                    // Claimed synchronously, on the poll thread, before the
+                    // job's own thread even starts — so the next tick (however
+                    // soon) never sees it as due twice — and atomically, so a
+                    // run_job_now that got there first keeps it.
+                    if (!memory.claim_cron_job(job.id)) continue;
+                    try {
+                        std::thread([&memory, &tools, defaults, workspace_dir, find_agent,
+                                     find_permissions, job] {
+                            execute_and_record(job, tools, memory, defaults, workspace_dir,
+                                               find_agent, find_permissions);
+                        }).detach();
+                    } catch (...) {
+                        memory.mark_cron_job_running(job.id, false);   // never started
+                        throw;
+                    }
                 }
             } catch (const std::exception& e) {
                 std::cerr << "[funes] cron poll failed: " << e.what() << "\n";
@@ -299,7 +305,12 @@ std::pair<bool, std::string> run_cron_job_now(MemoryStore& memory, ToolRegistry&
     auto job = memory.get_cron_job(/*user_id=*/-1, job_id);
     if (!job) return {false, "No job with id " + std::to_string(job_id)};
 
-    memory.mark_cron_job_running(job_id, true);
+    // Not a second copy beside a running one (7.32.1): it used to set the
+    // flag regardless, run in parallel — two newsletter runs, two sends — and
+    // clear the flag when either finished.
+    if (!memory.claim_cron_job(job_id))
+        return {false, "Job #" + std::to_string(job_id) + " is already running; it was not "
+                       "started again. Wait for it to finish (list_jobs shows its last run)."};
     return execute_and_record(*job, tools, memory, defaults, workspace_dir,
                               find_agent, find_permissions);
 }

@@ -24,6 +24,16 @@ https://myaccount.google.com/apppasswords (requires 2FA on your Google
 account).
 
 Subscribers are read from <dir>/subscribers.txt (one address per line; # = comment).
+
+One address failing does not stop the others, and every address that was sent
+is appended to a ledger the moment the server accepts it (`--ledger FILE`,
+default <dir>/runs/<newsletter file>.sent). A second run for the same issue
+skips what the ledger holds, so a retry reaches only the addresses still owed.
+Until 7.32.1 a refused address at line 40 ended the run with 39 people mailed,
+was reported as "nothing was sent", and every retry mailed those 39 again.
+
+Exit codes: 0 every address has it (now or before), 3 partial — some have it,
+some do not (the ledger says which), 1 nothing was sent (bad input, login).
 """
 
 import os
@@ -90,6 +100,54 @@ def load_newsletter(work_dir: Path, target_date: date,
     return subject, html
 
 
+def load_ledger(path) -> set:
+    """Addresses this issue has already been sent to (lower-cased)."""
+    if not path or not Path(path).exists():
+        return set()
+    return {line.strip().lower() for line in Path(path).read_text(encoding="utf-8").splitlines()
+            if line.strip()}
+
+
+def _record_sent(path, addr):
+    # Appended and synced one address at a time: the ledger is only worth
+    # anything if a crash right after a send still leaves that send in it.
+    if not path:
+        return
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(addr + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+class SendReport:
+    """What one run did: sent now, sent before (ledger), failed with why, and
+    not attempted because the connection could not be had back."""
+    def __init__(self):
+        self.sent, self.already, self.failed, self.not_attempted = [], [], [], []
+
+    @property
+    def complete(self):
+        return not self.failed and not self.not_attempted
+
+    def summary(self):
+        line = (f"SUMMARY sent={len(self.sent)} already={len(self.already)} "
+                f"failed={len(self.failed)} not_attempted={len(self.not_attempted)}")
+        for addr, why in self.failed:
+            line += f"\n  FAILED {addr}: {why}"
+        for addr in self.not_attempted:
+            line += f"\n  NOT ATTEMPTED {addr}"
+        return line
+
+
+def _connect(gmail_address, app_password):
+    server = smtplib.SMTP("smtp.gmail.com", 587)
+    server.ehlo()
+    server.starttls()
+    server.login(gmail_address, app_password)
+    return server
+
+
 def send_newsletter(
     gmail_address: str,
     app_password: str,
@@ -98,41 +156,102 @@ def send_newsletter(
     html_body: str,
     dry_run: bool = False,
     sender_name: str = "AI Pulse",
-) -> None:
-    """Sends the newsletter to every subscriber via Gmail SMTP."""
-
+    ledger=None,
+) -> SendReport:
+    """Sends the newsletter to every subscriber the ledger does not already
+    list. A refused address is recorded and skipped; a dropped connection is
+    re-opened once per address. Login failure raises, before anything is sent."""
+    report = SendReport()
     if not subscribers:
         print("No subscribers found — nothing to send.")
-        return
+        return report
 
+    done = set() if dry_run else load_ledger(ledger)
+    todo = []
+    for addr in subscribers:
+        (report.already if addr.lower() in done else todo).append(addr)
+    if report.already:
+        print(f"{len(report.already)} address(es) already have this issue (ledger {ledger}) — skipped.")
+    if not todo:
+        print("Every subscriber already has this issue — nothing to send.")
+        return report
+
+    plain = re.sub(r"<[^>]+>", "", html_body)
+    plain = re.sub(r"\n{3,}", "\n\n", plain).strip()
+
+    def message(addr):
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        # The subject already names the publication; the From line follows
+        # it rather than hardcoding one publication's name into the sender.
+        msg["From"]    = f"{sender_name} <{gmail_address}>"
+        msg["To"]      = addr
+        msg.attach(MIMEText(plain, "plain", "utf-8"))
+        msg.attach(MIMEText(html_body, "html", "utf-8"))
+        return msg.as_string()
+
+    # A dry run still logs in: checking the credentials is half of what a
+    # person running one before a first live send wants to know.
     print(f"Connecting to Gmail SMTP as {gmail_address} …")
-    with smtplib.SMTP("smtp.gmail.com", 587) as server:
-        server.ehlo()
-        server.starttls()
-        server.login(gmail_address, app_password)
-        print("Authenticated ✓")
+    server = _connect(gmail_address, app_password)
+    print("Authenticated ✓")
+    if dry_run:
+        for addr in todo:
+            print(f"  [DRY RUN] Would send to: {addr}")
+        try:
+            server.quit()
+        except Exception:
+            pass
+        print("Done.")
+        return report
+    try:
+        for i, addr in enumerate(todo):
+            for attempt in (1, 2):
+                try:
+                    server.sendmail(gmail_address, addr, message(addr))
+                except smtplib.SMTPSenderRefused as e:
+                    # The account itself is refused (quota, suspension): every
+                    # other address would be refused the same way.
+                    report.failed.append((addr, f"sender refused: {e.smtp_code} {e.smtp_error!r}"))
+                    report.not_attempted.extend(todo[i + 1:])
+                    print(f"  ✗ the server refuses the sender — stopping: {e}")
+                    print(report.summary())
+                    return report
+                except (smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError,
+                        smtplib.SMTPResponseException) as e:
+                    report.failed.append((addr, str(e)[:200]))
+                    print(f"  ✗ Not sent to {addr}: {e}")
+                    break
+                except (smtplib.SMTPServerDisconnected, OSError) as e:
+                    # Dropped mid-send (last: every SMTPException is an
+                    # OSError): the message may or may not have been
+                    # delivered; one possible duplicate beats a lost address.
+                    if attempt == 2:
+                        report.failed.append((addr, f"disconnected: {e}"))
+                        break
+                    try:
+                        server = _connect(gmail_address, app_password)
+                        continue
+                    except (smtplib.SMTPException, OSError) as e2:
+                        report.failed.append((addr, f"disconnected: {e}"))
+                        report.not_attempted.extend(todo[i + 1:])
+                        print(f"  ✗ lost the connection and could not reconnect: {e2}")
+                        print(report.summary())
+                        return report
+                else:
+                    _record_sent(ledger, addr)
+                    report.sent.append(addr)
+                    print(f"  ✓ Sent to {addr}")
+                    break
+    finally:
+        try:
+            server.quit()
+        except Exception:
+            pass
 
-        for addr in subscribers:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            # The subject already names the publication; the From line follows
-            # it rather than hardcoding one publication's name into the sender.
-            msg["From"]    = f"{sender_name} <{gmail_address}>"
-            msg["To"]      = addr
-
-            # Plain-text fallback (strip tags)
-            plain = re.sub(r"<[^>]+>", "", html_body)
-            plain = re.sub(r"\n{3,}", "\n\n", plain).strip()
-            msg.attach(MIMEText(plain, "plain", "utf-8"))
-            msg.attach(MIMEText(html_body, "html", "utf-8"))
-
-            if dry_run:
-                print(f"  [DRY RUN] Would send to: {addr}")
-            else:
-                server.sendmail(gmail_address, addr, msg.as_string())
-                print(f"  ✓ Sent to {addr}")
-
+    print(report.summary())
     print("Done.")
+    return report
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -155,6 +274,7 @@ def main():
     subject_line = take("--subject") or ""
     recipients   = take("--recipients") or "subscribers.txt"
     html_name    = take("--html") or ""
+    ledger_arg   = take("--ledger")
 
     dry_run = "--dry-run" in args
     positional = [a for a in args if not a.startswith("-")]
@@ -204,8 +324,18 @@ def main():
     # "AI Pulse · Thursday, ..." -> "AI Pulse". A subject built from a title is
     # the closest thing to a publication name this script is given.
     sender_name = subject.split("·")[0].strip() or "AI Pulse"
-    send_newsletter(gmail_address, app_password, subscribers, subject, html_body,
-                    dry_run=dry_run, sender_name=sender_name)
+    html_file = Path(html_name).name if html_name else f"newsletter_{target_date.isoformat()}.html"
+    ledger = Path(ledger_arg) if ledger_arg else work_dir / "runs" / f"{html_file}.sent"
+    try:
+        report = send_newsletter(gmail_address, app_password, subscribers, subject, html_body,
+                                 dry_run=dry_run, sender_name=sender_name, ledger=ledger)
+    except (smtplib.SMTPException, OSError) as e:
+        # Before the first send (connect, TLS, login): nothing new went out.
+        print(f"ERROR: could not start sending: {e}")
+        sys.exit(1 if not load_ledger(ledger) else 3)
+    if report.complete:
+        sys.exit(0)
+    sys.exit(3 if (report.sent or report.already) else 1)
 
 
 if __name__ == "__main__":

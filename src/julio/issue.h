@@ -26,6 +26,7 @@
 
 #pragma once
 #include "json.hpp"
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -193,6 +194,29 @@ bool record_is_final(const nlohmann::json& record);
 std::string already_sent_message(const nlohmann::json& record,
                                  const std::string& publication,
                                  const std::string& date);
+
+// What publish_issue tells the model when publish_issue.py exits non-zero
+// (its exit-code contract, publishing/publish_issue.py). `error` is set on
+// every one but "already sent". Until 7.32.1 every non-zero exit was "Nothing
+// was sent." — including a send that died at subscriber 40 with 39 mailed.
+struct PublishOutcome { std::string text; bool error = true; bool nothing_done = false; };
+PublishOutcome publish_exit_outcome(int exit_code, const std::string& publication,
+                                    const std::string& date, const std::string& output);
+
+// An exclusive, non-blocking flock on runs/<publication>/<date>.lock — the
+// same file publish_issue.py locks — held for as long as the object lives.
+// Two publish_issue calls for one issue used to both pass the "already sent"
+// check and both mail every subscriber.
+class IssueLock {
+public:
+    explicit IssueLock(const std::filesystem::path& lock_path);
+    ~IssueLock();
+    IssueLock(const IssueLock&) = delete;
+    IssueLock& operator=(const IssueLock&) = delete;
+    bool held() const { return fd_ >= 0; }
+private:
+    int fd_ = -1;
+};
 
 // The link label: the candidate's own headline, trimmed at a word boundary.
 // Derived rather than asked for — it is the article's title, and the pool

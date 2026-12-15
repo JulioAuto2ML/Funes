@@ -55,8 +55,28 @@ python3 publishing/publish_newsletter.py --self-test
 ```
 
 Exit codes are the interface a caller branches on. `publish_issue.py`: `0` sent
-(with `--send`), `1` bad input, `2` broken links and nothing sent.
-`post_tweet.py`: `3` means it refused because the day's issue did not go out.
+(with `--send`) to every subscriber, `1` bad input or a send that reached nobody,
+`2` broken links and nothing sent, `3` partial, `4` another run holds the issue,
+`5` the record already says sent. `post_tweet.py`: `3` means it refused because
+the day's issue did not go out (a `partial` issue included), `6` another run
+held the day's posts too long.
+
+**A send is per address, and remembered** (7.32.1). `send_newsletter.py` keeps
+going past a refused address, reconnects once on a dropped connection, stops on
+a refused *sender* (quota), and appends every accepted address to
+`runs/<publication>/<date>.sent` as it goes. A retry skips those, so it reaches
+only who is still owed; the run record says `partial` with `recipients`,
+`failed` and `not_attempted` until then. Before, one bad address at line 40
+mailed 39 people, recorded `blocked`, told the curator "Nothing was sent", and
+every retry mailed the 39 again.
+
+**One run per issue at a time.** `publish_issue` (the tool) flocks
+`runs/<publication>/<date>.lock` before it rewrites the issue and holds it
+through `publish_issue.py --lock-held`; the script run by hand takes the same
+lock, and refuses a `--send` whose record already says `sent`. `post_tweet.py`
+waits for `posted/<publication>/<date>.lock` before reading the posted record,
+so an approved `retry_post` in the cron slot's minute finds the slot posted.
+`run_job_now` refuses a job that is already running.
 A cron slot past the end of the issue exits `0` with "Nothing to post" — an
 issue can carry fewer items than there are slots, because `publish_issue` drops
 an item no page in the pool supports rather than sinking the whole issue, so a

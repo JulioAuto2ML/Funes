@@ -14,12 +14,15 @@
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <sys/file.h>
+#include <unistd.h>
 #include <unordered_set>
 
 namespace funes::issue {
@@ -459,6 +462,43 @@ std::string infer_publication(const std::vector<std::pair<std::string, int64_t>>
     return newest ? newest->first : fallback;
 }
 
+PublishOutcome publish_exit_outcome(int exit_code, const std::string& publication,
+                                    const std::string& date, const std::string& output) {
+    const std::string issue = publication + " " + date;
+    switch (exit_code) {
+    case 3:
+        return {"PARTIALLY SENT: some subscribers of " + issue + " have the issue and some "
+                "do not (the output below says how many, and who failed). Do not say it was "
+                "sent, and do not say nothing was sent. Calling publish_issue again for this "
+                "issue sends only to the subscribers who do not have it yet.\n" + output};
+    case 4:
+        return {"Another publish of " + issue + " is running right now; this call did "
+                "nothing and sent nothing. Do not call publish_issue again for it — report "
+                "that it is already being published.", true, true};
+    case 5:
+        return {"The " + issue + " issue was already sent. Nothing was sent again. "
+                "Publishing is done: write your final report now, without calling "
+                "publish_issue.", false, true};
+    default:
+        return {"Not published (publish_issue.py exit " + std::to_string(exit_code) +
+                "). Nothing was sent by this call.\n" + output};
+    }
+}
+
+IssueLock::IssueLock(const std::filesystem::path& lock_path) {
+    std::error_code ec;
+    std::filesystem::create_directories(lock_path.parent_path(), ec);
+    fd_ = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+
+IssueLock::~IssueLock() {
+    if (fd_ >= 0) ::close(fd_);
+}
+
 bool record_is_final(const nlohmann::json& record) {
     return record.is_object() && record.value("status", "") == "sent";
 }
@@ -855,8 +895,12 @@ void write_blocked_record(const std::filesystem::path& path,
         // to post from anything but `sent`.
         std::ifstream in(path);
         const nlohmann::json existing = nlohmann::json::parse(in, nullptr, false);
-        if (record_is_final(existing)) {
-            std::cerr << "[publish_issue] kept the 'sent' record at " << path.string()
+        // A "partial" one too (7.32.1): some subscribers have the issue, and a
+        // later refusal of a retry does not make that untrue.
+        if (record_is_final(existing)
+            || (existing.is_object() && existing.value("status", "") == "partial")) {
+            std::cerr << "[publish_issue] kept the '" << existing.value("status", "")
+                      << "' record at " << path.string()
                       << "; not replacing it with: " << reason.substr(0, 200) << "\n";
             return;
         }
@@ -967,6 +1011,21 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
 
     const std::filesystem::path run_path =
         workspace / "runs" / publication / (date + ".json");
+
+    // One call per issue at a time, held through publish_issue.py (which is
+    // told --lock-held and does not take it again): before 7.32.1 two calls —
+    // a slow cron run and a person asking — both passed the check below and
+    // both mailed every subscriber. Taken before the issue file is rewritten,
+    // so the one that is sending keeps the issue it is sending.
+    const IssueLock lock(workspace / "runs" / publication / (date + ".lock"));
+    if (!lock.held()) {
+        std::cerr << "[publish_issue] refused: " << publication << " " << date
+                  << " is being published by another call\n";
+        const PublishOutcome busy = publish_exit_outcome(4, publication, date, "");
+        ToolResult r{busy.text, busy.error};
+        r.nothing_done = true;
+        return r;
+    }
 
     // Checked before anything else can run: a second call re-checks links and
     // mails every subscriber again. A dry run or render-only call sends
@@ -1083,6 +1142,7 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
         "python3", (std::filesystem::path(publishing_dir) / "publish_issue.py").string(),
         "--dir", workspace.string(),
         "--publication", publication,
+        "--lock-held",
         date
     };
     if (funes::json_bool(args, "send", true)) argv.push_back("--send");
@@ -1097,9 +1157,12 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
                 std::to_string(kPublishTimeoutSeconds) + "s. Whether anything was "
                 "sent is unknown — do not claim it was.", true};
     }
-    if (run.exit_code != 0)
-        return {"Not published (publish_issue.py exit " + std::to_string(run.exit_code) +
-                "). Nothing was sent.\n" + run.output, true};
+    if (run.exit_code != 0) {
+        const PublishOutcome o = publish_exit_outcome(run.exit_code, publication, date, run.output);
+        ToolResult r{o.text, o.error};
+        r.nothing_done = o.nothing_done;
+        return r;
+    }
 
     // Say what was lost as well as what shipped. A model that asked for ten
     // and got nine has to learn that from the tool result, not from the

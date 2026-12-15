@@ -562,6 +562,10 @@ public:
     std::optional<CronJob> get_cron_job(int64_t user_id, int64_t id);
 
     void mark_cron_job_running(int64_t id, bool running);
+    // running = 1 only if it was 0, in one statement: true if this caller now
+    // owns the run. What the poller and run_job_now both start a job with, so
+    // neither starts one the other already has (7.32.1).
+    bool claim_cron_job(int64_t id);
 
     // Clears every `running` flag; returns how many were set. Only correct at
     // startup, before the runner fires anything: runs are threads of this

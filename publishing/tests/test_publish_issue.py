@@ -189,12 +189,71 @@ class RunRecords(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             f = Fixture(tmp)
             code, out = f.run(send=True, sender=mock.Mock(
-                returncode=3, stdout="", stderr="smtp died"))
+                returncode=1, stdout="", stderr="smtp died"))
+            record = f.record()
+        self.assertEqual(code, 1)
+        self.assertEqual(record["status"], "blocked")
+        self.assertIn("exited 1", record["reason"])
+        self.assertIn("NOT sent", out)
+
+    def test_a_partial_send_is_recorded_as_partial_not_blocked(self):
+        # 7.32.1: one bad address used to make this "blocked", "NOT sent".
+        with TemporaryDirectory() as tmp:
+            f = Fixture(tmp)
+            def sender(cmd, **kw):
+                ledger = Path(cmd[cmd.index("--ledger") + 1])
+                ledger.parent.mkdir(parents=True, exist_ok=True)
+                ledger.write_text("a@b.com\nc@d.com\n")
+                return mock.Mock(returncode=3, stderr="",
+                                 stdout="  ✓ Sent to a@b.com\n  ✓ Sent to c@d.com\n"
+                                        "SUMMARY sent=2 already=0 failed=1 not_attempted=0\n"
+                                        "  FAILED bad@x: (550, 'no such user')\n")
+            with mock.patch.object(pi, "check_link", return_value=("ok", "200")), \
+                 mock.patch.object(pi.subprocess, "run", side_effect=sender), \
+                 redirect_stdout(io.StringIO()) as out:
+                code = pi.publish(DAY, "ai-pulse", f.dir, True)
             record = f.record()
         self.assertEqual(code, 3)
-        self.assertEqual(record["status"], "blocked")
-        self.assertIn("exited 3", record["reason"])
-        self.assertIn("NOT sent", out)
+        self.assertEqual(record["status"], "partial")
+        self.assertEqual(record["recipients"], 2)
+        self.assertEqual(record["failed"], ["bad@x: (550, 'no such user')"])
+        self.assertIn("PARTIAL SEND", out.getvalue())
+        self.assertNotIn("NOT sent", out.getvalue())
+
+    def test_the_sender_is_given_the_issues_ledger(self):
+        with TemporaryDirectory() as tmp:
+            f = Fixture(tmp)
+            with mock.patch.object(pi, "check_link", return_value=("ok", "200")), \
+                 mock.patch.object(pi.subprocess, "run") as proc, redirect_stdout(io.StringIO()):
+                proc.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+                pi.publish(DAY, "ai-pulse", f.dir, True)
+            cmd = proc.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--ledger") + 1],
+                             str(f.dir / "runs" / "ai-pulse" / "2026-07-30.sent"))
+
+    def test_a_second_run_while_one_holds_the_issue_does_nothing(self):
+        with TemporaryDirectory() as tmp:
+            f = Fixture(tmp)
+            held = pi.lock_issue(f.dir, "ai-pulse", "2026-07-30")
+            self.assertIsNotNone(held)
+            code, out = f.run(send=True)
+            self.assertEqual(code, 4)
+            self.assertIn("BUSY", out)
+            self.assertFalse((f.dir / "runs" / "ai-pulse" / "2026-07-30.json").exists())
+            held.close()
+            code, _ = f.run(send=True)
+            self.assertEqual(code, 0)
+
+    def test_a_sent_issue_is_not_sent_again_by_hand(self):
+        with TemporaryDirectory() as tmp:
+            f = Fixture(tmp)
+            self.assertEqual(f.run(send=True)[0], 0)
+            with mock.patch.object(pi.subprocess, "run") as proc, redirect_stdout(io.StringIO()) as out:
+                code = pi.publish(DAY, "ai-pulse", f.dir, True)
+            self.assertEqual(code, 5)
+            proc.assert_not_called()
+            self.assertIn("ALREADY SENT", out.getvalue())
+            self.assertEqual(f.record()["status"], "sent")
 
     def test_a_missing_issue_is_recorded_not_just_printed(self):
         # The case a scheduled run hits when the curator never got that far.

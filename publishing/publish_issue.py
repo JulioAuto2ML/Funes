@@ -27,16 +27,26 @@ Writes  <dir>/X_posts_<date>.txt          (the posts, for LinkedIn)
         <dir>/newsletter_<date>.html      (the newsletter)
         <dir>/runs/<publication>/<date>.json   (what happened)
 
-Exit codes, the same contract publish_newsletter.py has:
-    0  success. With --send, the newsletter was actually sent.
-    1  usage/input error: bad date, missing issue, missing template.
+Exit codes, the same contract publish_newsletter.py has, plus three (7.32.1):
+    0  success. With --send, the newsletter was actually sent — to everyone.
+    1  usage/input error: bad date, missing issue, missing template; or the
+       send failed before any subscriber had it.
     2  broken links found. Nothing was sent.
+    3  partial: some subscribers have the issue and some do not. The record
+       says "partial"; runs/<publication>/<date>.sent lists who has it, and a
+       retry sends only to the rest.
+    4  another run is publishing this issue right now. This one did nothing.
+    5  the run record already says "sent". Nothing was sent again.
+
+One run per issue at a time: runs/<publication>/<date>.lock is flock'ed for
+the whole run (the publish_issue tool takes it itself and passes --lock-held).
 
 A run record is written on every outcome, including the blocked ones: a
 scheduled run that fails silently is indistinguishable from one that never
 started, and the record is what a human finds the next morning.
 """
 
+import fcntl
 import json
 import re
 import subprocess
@@ -463,17 +473,70 @@ def email_channel(issue):
     return None
 
 
+def ledger_path(work_dir, publication, day):
+    """Who already has this issue: send_newsletter.py appends each address the
+    server accepted, and skips them on a retry."""
+    return work_dir / "runs" / publication / f"{day}.sent"
+
+
+def ledger_count(path):
+    if not path.exists():
+        return 0
+    return len({l.strip().lower() for l in path.read_text(encoding="utf-8").splitlines() if l.strip()})
+
+
+def lock_issue(work_dir, publication, day):
+    """An exclusive, non-blocking flock on runs/<pub>/<date>.lock, or None if
+    another run holds it. Held until the process exits."""
+    path = work_dir / "runs" / publication / f"{day}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
 def write_run_record(work_dir, publication, record):
     path = work_dir / "runs" / publication / f"{record['date']}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A failure after some subscribers already have the issue (this run's or an
+    # earlier one's) is not "blocked": saying so is how a retry used to mail
+    # them all again, and how the curator was told nothing had gone out.
+    sent_to = ledger_count(ledger_path(work_dir, publication, record["date"]))
+    if record.get("status") == "blocked" and sent_to:
+        record["status"] = "partial"
+        record["recipients"] = sent_to
     path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"Run record: {path}")
 
 
-def publish(target_date, publication, work_dir, send, dry_run=False):
+def publish(target_date, publication, work_dir, send, dry_run=False, lock_held=False):
     started = time.time()
     record = {"publication": publication, "date": target_date.isoformat(),
               "status": "blocked"}
+
+    lock = None
+    if not lock_held:
+        lock = lock_issue(work_dir, publication, target_date.isoformat())
+        if lock is None:
+            print(f"BUSY: another run is publishing {publication} {target_date.isoformat()} "
+                  "right now. This run did nothing.")
+            return 4
+    if send and not dry_run:
+        # By hand as well as through the tool: the tool's own check is not the
+        # only way to reach this script.
+        run_path = work_dir / "runs" / publication / f"{target_date.isoformat()}.json"
+        try:
+            prior = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            prior = {}
+        if prior.get("status") == "sent":
+            print(f"ALREADY SENT: {publication} {target_date.isoformat()} went out "
+                  f"(to {prior.get('recipients', '?')} recipient(s)). Nothing was sent again.")
+            return 5
 
     try:
         issue = load_issue(work_dir, publication, target_date)
@@ -575,6 +638,8 @@ def publish(target_date, publication, work_dir, send, dry_run=False):
                                         issue.get("language", "en"))]
     if dry_run:
         cmd.append("--dry-run")
+    ledger = ledger_path(work_dir, publication, target_date.isoformat())
+    cmd += ["--ledger", str(ledger)]
     proc = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
     print(proc.stdout.strip())
     if proc.stderr.strip():
@@ -582,14 +647,28 @@ def publish(target_date, publication, work_dir, send, dry_run=False):
 
     record["duration_s"] = round(time.time() - started, 1)
     if proc.returncode != 0:
-        print(f"\nSEND FAILED: send_newsletter.py exited {proc.returncode}. "
-              f"The newsletter was NOT sent.")
+        failed = [l.strip()[len("FAILED "):] for l in proc.stdout.splitlines()
+                  if l.strip().startswith("FAILED ")]
+        missed = [l.strip()[len("NOT ATTEMPTED "):] for l in proc.stdout.splitlines()
+                  if l.strip().startswith("NOT ATTEMPTED ")]
+        if failed:
+            record["failed"] = failed
+        if missed:
+            record["not_attempted"] = missed
         record["reason"] = f"send_newsletter.py exited {proc.returncode}"
         write_run_record(work_dir, publication, record)
-        return proc.returncode
+        if record["status"] == "partial":
+            print(f"\nPARTIAL SEND: {record['recipients']} subscriber(s) have the issue; "
+                  f"{len(failed)} failed and {len(missed)} were not attempted. "
+                  f"A retry sends only to those still owed ({ledger.name} lists who has it).")
+            return 3
+        print(f"\nSEND FAILED: send_newsletter.py exited {proc.returncode}. "
+              f"The newsletter was NOT sent.")
+        return 1
 
     record["status"] = "dry-run" if dry_run else "sent"
-    record["recipients"] = proc.stdout.count("✓ Sent to")
+    record["recipients"] = (ledger_count(ledger) if ledger.exists() and not dry_run
+                            else proc.stdout.count("✓ Sent to"))
     write_run_record(work_dir, publication, record)
     print(f"\n{'DRY RUN OK' if dry_run else 'SENT'}: "
           f"newsletter_{target_date.isoformat()}.html "
@@ -625,7 +704,8 @@ def main():
         target_date = date.today()
 
     return publish(target_date, publication, issue_dir(explicit_dir),
-                   send="--send" in args, dry_run="--dry-run" in args)
+                   send="--send" in args, dry_run="--dry-run" in args,
+                   lock_held="--lock-held" in args)
 
 
 if __name__ == "__main__":

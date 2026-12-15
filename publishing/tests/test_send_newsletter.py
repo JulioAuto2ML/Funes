@@ -88,14 +88,14 @@ class LoadNewsletter(unittest.TestCase):
 class SendNewsletter(unittest.TestCase):
     HTML = "<html><body><p>Hello &amp; welcome</p></body></html>"
 
-    def _send(self, subscribers, dry_run):
-        server = mock.MagicMock()
-        smtp = mock.MagicMock()
-        smtp.return_value.__enter__.return_value = server
+    def _send(self, subscribers, dry_run, ledger=None, server=None):
+        server = server or mock.MagicMock()
+        smtp = mock.MagicMock(return_value=server)
         with mock.patch.object(sn.smtplib, "SMTP", smtp):
             with redirect_stdout(io.StringIO()) as out:
-                sn.send_newsletter("me@gmail.com", "pw", subscribers,
-                                   "Subject", self.HTML, dry_run=dry_run)
+                self.report = sn.send_newsletter("me@gmail.com", "pw", subscribers,
+                                                 "Subject", self.HTML, dry_run=dry_run,
+                                                 ledger=ledger)
         return server, out.getvalue()
 
     def test_no_subscribers_opens_no_connection(self):
@@ -117,6 +117,95 @@ class SendNewsletter(unittest.TestCase):
         raw = server.sendmail.call_args.args[2]
         self.assertIn("text/plain", raw)
         self.assertIn("text/html", raw)
+
+
+class PartialSend(unittest.TestCase):
+    """One refused address used to end the run with everyone before it mailed,
+    reported as "nothing was sent", and mailed again by every retry (7.32.1)."""
+    HTML = "<p>issue</p>"
+    SUBS = [f"s{i}@example.com" for i in range(1, 6)]
+
+    def _server_refusing(self, *bad):
+        server = mock.MagicMock()
+        def sendmail(frm, to, raw):
+            if to in bad:
+                raise sn.smtplib.SMTPRecipientsRefused({to: (550, b"no such user")})
+        server.sendmail.side_effect = sendmail
+        return server
+
+    def _run(self, ledger, server):
+        with mock.patch.object(sn.smtplib, "SMTP", mock.MagicMock(return_value=server)):
+            with redirect_stdout(io.StringIO()):
+                return sn.send_newsletter("me@gmail.com", "pw", self.SUBS, "S", self.HTML,
+                                          ledger=ledger)
+
+    def test_a_refused_address_does_not_stop_the_rest(self):
+        with TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "runs" / "issue.sent"
+            report = self._run(ledger, self._server_refusing("s3@example.com"))
+            self.assertEqual(report.sent, ["s1@example.com", "s2@example.com",
+                                           "s4@example.com", "s5@example.com"])
+            self.assertEqual([a for a, _ in report.failed], ["s3@example.com"])
+            self.assertFalse(report.complete)
+            self.assertEqual(sn.load_ledger(ledger),
+                             {"s1@example.com", "s2@example.com", "s4@example.com", "s5@example.com"})
+
+    def test_a_retry_sends_only_to_who_is_still_owed(self):
+        with TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "issue.sent"
+            self._run(ledger, self._server_refusing("s3@example.com"))
+            again = self._server_refusing()          # s3's address is fixed now
+            report = self._run(ledger, again)
+            self.assertEqual([c.args[1] for c in again.sendmail.call_args_list], ["s3@example.com"])
+            self.assertEqual(report.sent, ["s3@example.com"])
+            self.assertEqual(len(report.already), 4)
+            self.assertTrue(report.complete)
+            # And a third run sends nobody anything.
+            third = self._server_refusing()
+            self._run(ledger, third)
+            third.sendmail.assert_not_called()
+
+    def test_a_refused_sender_stops_and_says_who_was_not_attempted(self):
+        server = mock.MagicMock()
+        calls = []
+        def sendmail(frm, to, raw):
+            calls.append(to)
+            if len(calls) == 2:
+                raise sn.smtplib.SMTPSenderRefused(550, b"daily limit exceeded", frm)
+        server.sendmail.side_effect = sendmail
+        with TemporaryDirectory() as tmp:
+            report = self._run(Path(tmp) / "l.sent", server)
+        self.assertEqual(report.sent, ["s1@example.com"])
+        self.assertEqual([a for a, _ in report.failed], ["s2@example.com"])
+        self.assertEqual(report.not_attempted, self.SUBS[2:])
+
+    def test_a_dropped_connection_is_reopened_once(self):
+        server = mock.MagicMock()
+        state = {"dropped": False}
+        def sendmail(frm, to, raw):
+            if to == "s2@example.com" and not state["dropped"]:
+                state["dropped"] = True
+                raise sn.smtplib.SMTPServerDisconnected("gone")
+        server.sendmail.side_effect = sendmail
+        with TemporaryDirectory() as tmp:
+            report = self._run(Path(tmp) / "l.sent", server)
+        self.assertTrue(report.complete)
+        self.assertEqual(report.sent, self.SUBS)
+
+    def test_main_exits_3_on_a_partial_send(self):
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "newsletter_2026-12-15.html").write_text("<p>x</p>")
+            (d / "subscribers.txt").write_text("\n".join(self.SUBS))
+            (d / ".env").write_text("GMAIL_ADDRESS=me@gmail.com\nGMAIL_APP_PASSWORD=pw\n")
+            server = self._server_refusing("s5@example.com")
+            argv = ["send_newsletter.py", "2026-12-15", "--dir", str(d)]
+            with mock.patch.object(sn.smtplib, "SMTP", mock.MagicMock(return_value=server)), \
+                 mock.patch.object(sn.sys, "argv", argv), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    sn.main()
+            self.assertEqual(cm.exception.code, 3)
+            self.assertEqual(len(sn.load_ledger(d / "runs" / "newsletter_2026-12-15.html.sent")), 4)
 
 
 if __name__ == "__main__":
