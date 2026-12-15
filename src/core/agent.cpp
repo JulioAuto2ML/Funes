@@ -508,8 +508,16 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
     //    Skipped for Persist::None (delegated) calls: a specialist doing one
     //    task shouldn't rewrite the shared session's summary or prune its
     //    turns as a side effect — that's the persisting caller's job.
+    //    Nor does it read them (7.32.1): a delegated run shares the caller's
+    //    session, and the task it was given is meant to be all it sees — the
+    //    summary was skipped but the recent turns were loaded, so every
+    //    specialist got the conversation the docs say it never sees. A
+    //    scheduled job (also None since 7.29) runs its task, not its
+    //    session's leftovers.
     std::string summary = writes_history ? memory_.get_summary(user_id, session) : std::string();
-    std::vector<ChatMessage> recent = memory_.recent_turns(user_id, session, defaults_.memory_turns);
+    std::vector<ChatMessage> recent = writes_history
+        ? memory_.recent_turns(user_id, session, defaults_.memory_turns)
+        : std::vector<ChatMessage>{};
     if (writes_history) {
         constexpr double kCompressTriggerFraction = 0.7;
         constexpr int    kMinKeep = 4;

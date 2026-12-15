@@ -1,16 +1,20 @@
 // =============================================================================
 // tests/test_delegation.cpp — delegate_to_agent validation
 // =============================================================================
-// Covers the validation surface that doesn't need a live LLM backend
+// Covers the validation surface that doesn't need a live LLM backend, and (with
+// a recording mock model) what a specialist is and is not shown
 // (missing args, self-delegation, unknown agent). The full success path —
 // including that persist=false keeps a delegated sub-call out of session
 // history — is exercised end-to-end in tests/integration.sh against the
 // mock LLM, since it requires actually running a sub-agent's tool loop.
 
 #include "agent.h"
+#include "httplib.h"
 #include "tools.h"
 #include <filesystem>
 #include <iostream>
+#include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -60,9 +64,80 @@ int test_validation() {
     return 0;
 }
 
+// A model that answers every request with plain text, keeping each request
+// body it was sent.
+struct RecordingLLM {
+    httplib::Server srv;
+    std::thread th;
+    int port = 0;
+    std::mutex mu;
+    std::vector<std::string> bodies;
+
+    RecordingLLM() {
+        srv.Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+            { std::lock_guard<std::mutex> lock(mu); bodies.push_back(req.body); }
+            const nlohmann::json msg = {{"role", "assistant"}, {"content", "Specialist answer."}};
+            res.set_content(nlohmann::json({{"choices", {{{"message", msg}}}}}).dump(),
+                            "application/json");
+        });
+        port = srv.bind_to_any_port("127.0.0.1");
+        th = std::thread([this] { srv.listen_after_bind(); });
+        for (int i = 0; i < 50 && !srv.is_running(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ~RecordingLLM() { srv.stop(); if (th.joinable()) th.join(); }
+};
+
+// "The task string must be fully self-contained — the specialist never sees
+// the calling conversation" (CLAUDE.md). It did: a Persist::None run skipped
+// the summary but still loaded the session's recent turns, and a delegated
+// run shares the caller's session — so the specialist got the conversation
+// (7.32.1). And so did a scheduled job, from its own session's older turns.
+int test_specialist_does_not_see_the_conversation() {
+    RecordingLLM llm;
+    fs::path db = fs::temp_directory_path() / "funes_test_delegation_turns.db";
+    fs::remove(db);
+    {
+        MemoryStore memory(db.string(), nullptr);
+        memory.append_turn(1, "s1", "funes", "user", "PRIVATE-EARLIER-TURN my bank pin is 4321");
+        memory.append_turn(1, "s1", "funes", "assistant", "PRIVATE-EARLIER-REPLY noted");
+
+        AgentDefaults defaults;
+        defaults.llm_url = "http://127.0.0.1:" + std::to_string(llm.port);
+        auto find_agent = [](const std::string& name) -> AgentConfig {
+            AgentConfig cfg;
+            if (name == "researcher" || name == "funes") {
+                cfg.name = name;
+                cfg.system_prompt = "You help.";
+                cfg.tools = {"recall"};
+            }
+            return cfg;
+        };
+        auto list_agent_names = [] { return std::vector<std::string>{"funes", "researcher"}; };
+        ToolRegistry reg;
+        register_delegation_tool(reg, memory, defaults, find_agent, list_agent_names);
+
+        ToolContext ctx{"funes", "s1", "", "", 1};
+        auto r = reg.call("delegate_to_agent",
+                          {{"agent", "researcher"}, {"task", "SELF-CONTAINED-TASK"}}, ctx);
+        CHECK(!r.error);
+        std::lock_guard<std::mutex> lock(llm.mu);
+        CHECK(!llm.bodies.empty());
+        for (const auto& b : llm.bodies) {
+            CHECK(b.find("SELF-CONTAINED-TASK") != std::string::npos);
+            CHECK(b.find("PRIVATE-EARLIER") == std::string::npos);
+        }
+        // And the caller's turns are still there, untouched.
+        CHECK(memory.recent_turns(1, "s1", 10).size() == 2);
+    }
+    fs::remove(db);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_validation();
+    rc |= test_specialist_does_not_see_the_conversation();
     if (rc == 0) std::cout << "test_delegation: all tests passed\n";
     return rc;
 }
