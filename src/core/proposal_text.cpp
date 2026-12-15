@@ -15,12 +15,53 @@ std::string str(const nlohmann::json& args, const char* key) {
     return v.dump();
 }
 
-std::string quoted(std::string s, size_t n = 80) {
+std::string quoted(std::string s, size_t n = std::string::npos) {
     if (s.size() > n) {
         truncate_utf8_safe(s, n);
         s += "…";
     }
     return "«" + s + "»";
+}
+
+// Arguments that say where an effect lands — who gets the message, which file,
+// which URL, what runs. Shown first and never shortened (7.32.1): until then a
+// generic call was 160 bytes of alphabetically sorted JSON, so an email's long
+// `body` pushed `to` and `bcc` out of the line the person approved.
+bool decides_where(const std::string& key) {
+    static const char* const kKeys[] = {
+        "to", "cc", "bcc", "recipient", "recipients", "chat_jid", "jid", "phone", "number",
+        "email", "address", "from", "reply_to", "channel", "url", "uri", "host", "path",
+        "file", "filename", "destination", "dest", "target", "command", "agent", "script",
+        "name", "id", "kind", "schedule"};
+    for (const char* k : kKeys) if (key == k) return true;
+    return false;
+}
+
+// Free text (a body, a description) longer than this is cut — visibly, with
+// how much was left out — so the approval line stays readable. Nothing that
+// decides_where is ever cut.
+constexpr size_t kFreeTextShown = 300;
+
+std::string describe_args(const nlohmann::json& raw) {
+    const nlohmann::json args = redact_secrets(raw);
+    if (!args.is_object()) return dump_safe(args);
+    nlohmann::ordered_json out;
+    for (int pass = 0; pass < 2; ++pass)
+        for (auto it = args.begin(); it != args.end(); ++it) {
+            const bool first = decides_where(it.key());
+            if ((pass == 0) != first) continue;
+            const auto& v = it.value();
+            if (!first && v.is_string() && v.get<std::string>().size() > kFreeTextShown) {
+                std::string s = v.get<std::string>();
+                const size_t full = s.size();
+                truncate_utf8_safe(s, kFreeTextShown);
+                out[it.key()] = s + "… (+" + std::to_string(full - s.size()) +
+                                " more characters not shown)";
+            } else {
+                out[it.key()] = v;
+            }
+        }
+    return out.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 }
 
 } // namespace
@@ -41,7 +82,7 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
         const std::string name = str(args, "name");
         const nlohmann::json a = args.is_object() ? args.value("arguments", nlohmann::json::object())
                                                   : nlohmann::json::object();
-        const std::string with = a.empty() ? "" : " " + summarize_tool_args(a, 100);
+        const std::string with = a.empty() ? "" : " " + describe_args(a);
         return say("run the script «" + name + "»", "correr el script «" + name + "»") + with;
     }
     if (tool == "run_job_now")
@@ -50,21 +91,40 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
     if (tool == "cancel_job")
         return say("delete scheduled job #" + str(args, "id") + " " + quoted(str(args, "name")),
                    "borrar el job programado #" + str(args, "id") + " " + quoted(str(args, "name")));
-    if (tool == "schedule_job")
-        return say("schedule a job " + quoted(str(args, "name")) + " (" + str(args, "schedule") + ")",
-                   "programar un job " + quoted(str(args, "name")) + " (" + str(args, "schedule") + ")");
+    if (tool == "schedule_job") {
+        // What will run, every time, without anyone asked again: the kind and
+        // the whole task, command or script (7.32.1 — it showed only the name).
+        const std::string kind = str(args, "kind").empty() ? "agent" : str(args, "kind");
+        const bool once = args.is_object() && args.contains("once") && args["once"].is_boolean()
+                          && args["once"].get<bool>();
+        std::string what;
+        if (kind == "shell")
+            what = say("the shell command ", "el comando de terminal ") + quoted(str(args, "command"));
+        else if (kind == "script") {
+            const nlohmann::json a = args.is_object() ? args.value("arguments", nlohmann::json::object())
+                                                      : nlohmann::json::object();
+            what = say("the script ", "el script ") + quoted(str(args, "script")) +
+                   (a.empty() ? "" : " " + describe_args(a));
+        } else
+            what = say("the agent ", "el agente ") + quoted(str(args, "agent")) +
+                   say(" with the task ", " con la tarea ") + quoted(str(args, "task"));
+        return say("schedule a job " + quoted(str(args, "name")) + " (" + str(args, "schedule") +
+                       (once ? ", once" : "") + ", kind " + kind + ") that runs " + what,
+                   "programar un job " + quoted(str(args, "name")) + " (" + str(args, "schedule") +
+                       (once ? ", una vez" : "") + ", tipo " + kind + ") que corre " + what);
+    }
     if (tool == "notify_user")
-        return say("send you a WhatsApp: ", "mandarte un WhatsApp: ") + quoted(str(args, "message"));
+        return say("send you a WhatsApp: ", "mandarte un WhatsApp: ") + quoted(str(args, "message"), 1000);
     if (tool == "execute_shell")
-        return say("run in the shell: ", "ejecutar en la terminal: ") + quoted(str(args, "command"), 160);
+        return say("run in the shell: ", "ejecutar en la terminal: ") + quoted(str(args, "command"));
     if (tool == "write_file")
         return say("write the file ", "escribir el archivo ") + str(args, "path");
     if (tool == "create_agent")
         return say("create the agent ", "crear el agente ") + quoted(str(args, "name"));
     if (tool == "send_message")
         return say("send a WhatsApp to " + str(args, "recipient") + ": ",
-                   "mandar un WhatsApp a " + str(args, "recipient") + ": ") + quoted(str(args, "message"));
-    return tool + " " + summarize_tool_args(args, 160);
+                   "mandar un WhatsApp a " + str(args, "recipient") + ": ") + quoted(str(args, "message"), 1000);
+    return tool + " " + describe_args(args);
 }
 
 std::string proposals_footer(const std::vector<Proposal>& made, bool es) {

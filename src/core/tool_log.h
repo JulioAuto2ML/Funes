@@ -37,6 +37,10 @@ enum class ToolCallOutcome {
 // something a summary can recognise, which is why it is short.
 std::string summarize_tool_args(const nlohmann::json& args, size_t max_bytes = 120);
 
+// The same masking on its own: a copy of `j` with every credential-named key's
+// value replaced by "***", at any depth.
+nlohmann::json redact_secrets(const nlohmann::json& j);
+
 // `detail` is the tool's error text for Error, or what refused the call for
 // the two refusals (e.g. "run_script limit 3"); ignored for Ok. It is cut to
 // `max_detail_bytes` and folded onto one line. `key` is the most specific

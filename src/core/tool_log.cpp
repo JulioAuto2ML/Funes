@@ -56,6 +56,8 @@ std::string clip(std::string s, size_t max_bytes) {
 
 } // namespace
 
+json redact_secrets(const json& j) { return redact(j); }
+
 std::string summarize_tool_args(const json& args, size_t max_bytes) {
     return clip(one_line(dump_safe(redact(args))), max_bytes);
 }

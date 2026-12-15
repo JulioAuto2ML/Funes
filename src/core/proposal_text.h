@@ -23,6 +23,13 @@ namespace funes {
 // One clause: "enviar el newsletter ai-pulse-es del 2026-11-14 a todos sus
 // suscriptores". Tools without a sentence here get their name and a compact,
 // credential-masked dump of the arguments — plain, but never a wrong story.
+// Since 7.32.1 nothing that decides where the effect lands is shortened: a
+// schedule_job shows its kind and its whole task, command or script; a shell
+// command and script arguments are whole; in a generic dump the recipient,
+// path and URL keys come first and whole, and only free text past 300
+// characters is cut, saying how much was left out. Refusing to propose a call
+// whose line would be long was the alternative; it would make every long
+// email unapprovable, and what was hidden was never the body, it was `to`.
 std::string describe_call(const std::string& tool, const nlohmann::json& args, bool es);
 
 // The block appended to a reply for the proposals its run created, "" for
