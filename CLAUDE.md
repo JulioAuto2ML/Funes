@@ -587,7 +587,10 @@ in four places, and all four are load-bearing: `/api/agents` filters,
 `/api/chat` 403s, `FunesAgent::run` narrows the tool schema, and
 `dispatch_tool` re-checks — because a model that can't *see* a tool will
 sometimes write the call as prose, which `llm_client` rescues into a real
-call. `delegate_to_agent` checks the agent allowlist too, or the restriction
+call. For the same reason `dispatch_tool` first refuses any name not in the
+run's schema (the agent's own `tools:` plus its MCP tools, as narrowed): before
+7.32.1 only the person's permissions were checked there, so an agent never
+given `execute_shell` ran it for an admin. `delegate_to_agent` checks the agent allowlist too, or the restriction
 is theatre. The roster an orchestrator sees is filtered by the caller's
 permissions and split in two (`src/core/agent_roster.h`): available agents, and
 denied ones named with the reason. An unfiltered roster was worse than none —

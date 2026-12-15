@@ -97,7 +97,9 @@ HTTP request
          Before each completion: trim the run's oldest material to fit
          (context_budget); on a context-overflow refusal, trim harder, retry once
          Safety checks at every step:
-           - Tool in allowlist?
+           - Tool in this run's schema? (agent allowlist + MCP, narrowed by
+             permissions; a rescued prose call to any other tool is refused)
+           - Caller permitted? (per call key)
            - Over budget? (tool_limits)
            - Same call 3x? (refused; 4x withdraws the tool)
            - Same tool too many times? (default ceiling, refused like tool_limits)

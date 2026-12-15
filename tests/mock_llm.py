@@ -527,6 +527,21 @@ class Handler(BaseHTTPRequestHandler):
                 "</function></tool_call>", stream)
             return
 
+        # A call, written as prose, to a tool this agent was never given
+        # (perm-tester offers execute_shell and read_file, not remember). The
+        # registry has it and the caller may use it, which until 7.32.1 was
+        # all dispatch_tool asked. Once answered, the tool's reply is echoed.
+        if mentions(messages, "offlist-call"):
+            answered = [m.get("content") or "" for m in messages if m.get("role") == "tool"]
+            if answered:
+                self._reply_text("MOCK-OFFLIST: " + answered[-1], stream)
+            else:
+                self._reply_text(
+                    "<tool_call><function=remember>"
+                    "<parameter=text>OFFLIST-LEAK was stored</parameter>"
+                    "</function></tool_call>", stream)
+            return
+
         # The cooperative counterpart: it writes the XML only while tools are
         # in the prompt, and answers once they aren't. Setting tool_choice is
         # not enough on its own — a model that can still see the tool schema

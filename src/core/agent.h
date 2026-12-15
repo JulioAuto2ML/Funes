@@ -224,7 +224,10 @@ private:
                             const McpServerConfig& srv);
     static json mcp_tool_to_openai(const mcp::tool& t);
 
-    // Dispatch one tool call: native registry first, then MCP servers.
+    // In this run's schema: the agent's allowlist, narrowed by permissions.
+    bool offers(const std::string& name) const;
+    // Dispatch one tool call: refused unless offers(name), then native
+    // registry first, then MCP servers.
     ToolResult dispatch_tool(const std::string& name, const json& args,
                              const ToolContext& ctx);
 

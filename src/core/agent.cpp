@@ -206,8 +206,25 @@ void FunesAgent::register_mcp_tools(const std::vector<mcp::tool>& server_tools, 
 
 // ── tool dispatch ─────────────────────────────────────────────────────────────
 
+bool FunesAgent::offers(const std::string& name) const {
+    for (const auto& entry : tools_schema_)
+        if (entry.value("function", json::object()).value("name", std::string()) == name) return true;
+    return false;
+}
+
 ToolResult FunesAgent::dispatch_tool(const std::string& name, const json& args,
                                      const ToolContext& ctx) {
+    // First: is it this agent's tool at all? The schema is the agent's own
+    // allowlist (native + MCP), narrowed by this run's permissions. Until
+    // 7.32.1 only the permissions were checked here, so a call the model
+    // wrote as prose — or natively — to any tool in the shared registry ran
+    // if the *person* may use it: a read-only researcher could schedule_job
+    // or execute_shell for an admin. Checked before the effects gate, so an
+    // off-list call is refused, not proposed.
+    if (!offers(name))
+        return {"The tool '" + name + "' is not available to the agent '" + cfg_.name +
+                "'. Continue without it, using only the tools you were given.", /*error=*/true};
+
     // Second check, after the schema filter in run(). Withholding a tool from
     // the schema stops the model seeing it; it does not stop the model
     // writing the call out as prose, which llm_client will rescue into a real
@@ -387,10 +404,7 @@ void FunesAgent::inherit(const ToolContext& caller) {
 ToolResult FunesAgent::execute_proposal(const funes::Proposal& p, const funes::Permissions& perms) {
     // Offered by this agent as it is configured now: in its schema (its own
     // allowlist, MCP servers that started), and for a script, still granted.
-    bool offered = false;
-    for (const auto& entry : tools_schema_)
-        if (entry.value("function", json::object()).value("name", std::string()) == p.tool) offered = true;
-    if (!offered)
+    if (!offers(p.tool))
         return {"The agent '" + cfg_.name + "' no longer offers " + p.tool + ", so #" +
                 std::to_string(p.id) + " was not run.", true};
     ToolContext ctx{cfg_.name, p.session, cfg_.workspace_dir, cfg_.memory_scope,

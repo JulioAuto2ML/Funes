@@ -865,6 +865,15 @@ else
     FAILURES=$((FAILURES + 1))
 fi
 
+# A call to a tool the agent was never given — prose rescued into a real
+# call — is refused at dispatch even though the registry has the tool and an
+# admin may use anything (7.32.1).
+OUT=$(curl -s -N -X POST "$BASE/api/chat" \
+      -d '{"message":"offlist-call please","session":"it-session-offlist","agent":"perm-tester"}')
+check "off-list call refused" "$(curl -s "$BASE/api/history?session=it-session-offlist")" \
+    "The tool 'remember' is not available to the agent 'perm-tester'"
+check_absent "off-list call did not run" "$(curl -s "$BASE/api/memories?q=OFFLIST-LEAK")" 'OFFLIST-LEAK was stored'
+
 OUT=$(curl -s -N -X POST "$BASE/api/chat" \
       -d '{"message":"needs-telling please","session":"it-session-xml3","agent":"steps-tester"}')
 # Taking the option away silently only works on a model that notices. This one
