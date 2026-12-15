@@ -38,7 +38,8 @@ constexpr int    kStdinGraceMs     = 3000;
 std::atomic<int> g_active{0};
 
 bool send_line(int fd, const json& j) {
-    const std::string s = j.dump() + "\n";
+    // Model text is not guaranteed UTF-8; a bare dump() throws on it.
+    const std::string s = j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
     size_t off = 0;
     while (off < s.size()) {
         const ssize_t n = ::send(fd, s.data() + off, s.size() - off, MSG_NOSIGNAL);
@@ -86,16 +87,15 @@ void serve(int fd, FunesApi& api, UserStore& users, const std::string& own_cgrou
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     std::string line;
     if (!read_line(fd, line, kMaxRequestBytes)) return refuse("No request (one JSON line, ≤ 2 MB).");
-    json req;
-    try { req = json::parse(line); } catch (const std::exception&) {}
-    if (!req.is_object()) return refuse("The request must be one JSON object.");
+    LocalRequest req;
+    if (const std::string why = parse_local_request(line, kDefaultMaxInput, kMaxMaxInput, req);
+        !why.empty())
+        return refuse(why);
 
-    const std::string question = req.value("message", "");
-    const std::string input    = req.value("input", "");
-    size_t max_input = kDefaultMaxInput;
-    if (req.contains("max_input") && req["max_input"].is_number_unsigned())
-        max_input = std::min<size_t>(req["max_input"].get<size_t>(), kMaxMaxInput);
-    std::string session = req.value("session", "");
+    const std::string& question = req.message;
+    const std::string& input    = req.input;
+    const size_t max_input = req.max_input;
+    std::string session = req.session;
     if (session.empty())
         session = "ask-" + std::to_string(std::time(nullptr)) + "-" + std::to_string(cred.pid);
 
@@ -115,7 +115,7 @@ void serve(int fd, FunesApi& api, UserStore& users, const std::string& own_cgrou
     try {
         std::string error;
         const std::string answer = api.run_local(
-            user->id, req.value("agent", ""), frame_local_message(question, input, max_input),
+            user->id, req.agent, frame_local_message(question, input, max_input),
             session, input.empty() ? std::vector<std::string>{} : std::vector<std::string>{"stdin"},
             input.empty() ? Persist::Full : Persist::TurnsOnly, emit, error);
         if (!error.empty()) send_line(fd, {{"type", "error"}, {"message", error}});
@@ -184,7 +184,17 @@ bool start_local_socket(const std::string& path, FunesApi& api, UserStore& users
                 ::close(c);
                 continue;
             }
-            std::thread(serve, c, std::ref(api), std::ref(users), own).detach();
+            // Nothing may leave a detached thread: an exception there is
+            // std::terminate, the whole server, on one local request.
+            std::thread([c, &api, &users, own] {
+                try {
+                    serve(c, api, users, own);
+                } catch (const std::exception& e) {
+                    std::cerr << "[sock] request failed: " << e.what() << "\n";
+                } catch (...) {
+                    std::cerr << "[sock] request failed\n";
+                }
+            }).detach();
         }
     }).detach();
     return true;

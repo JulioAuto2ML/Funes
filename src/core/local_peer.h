@@ -35,4 +35,16 @@ bool is_own_child(pid_t peer, pid_t self, const std::string& service_cgroup,
 std::string frame_local_message(const std::string& question, const std::string& input,
                                 size_t max_input);
 
+// One funes.sock request line, every field type-checked. "" when it is
+// usable, else why not (for the refusal). Absent string fields are "";
+// max_input defaults to `default_max_input` and is capped at `max_max_input`.
+// A wrong type is refused rather than read: before 7.32.1 req.value() threw
+// in the serve thread and std::terminate ended the server.
+struct LocalRequest {
+    std::string message, input, session, agent;
+    size_t max_input = 0;
+};
+std::string parse_local_request(const std::string& line, size_t default_max_input,
+                                size_t max_max_input, LocalRequest& out);
+
 } // namespace funes

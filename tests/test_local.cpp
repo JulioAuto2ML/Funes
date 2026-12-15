@@ -141,6 +141,27 @@ int test_framing() {
     return 0;
 }
 
+// 7.32.1: `{"message":5}` on funes.sock threw nlohmann::type_error out of
+// req.value() in the detached serve thread, and std::terminate took the whole
+// server down — any mapped local account could do it with one line.
+int test_request_fields_are_typed() {
+    funes::LocalRequest r;
+    CHECK(funes::parse_local_request(R"({"message":"hi","input":"log","session":"s","agent":"a","max_input":10})",
+                                     100, 1000, r).empty());
+    CHECK(r.message == "hi" && r.input == "log" && r.session == "s" && r.agent == "a" && r.max_input == 10);
+    CHECK(funes::parse_local_request(R"({"message":"hi","max_input":99999})", 100, 1000, r).empty());
+    CHECK(r.max_input == 1000 && r.input.empty() && r.session.empty());
+    for (const char* bad : {R"({"message":5})", R"({"input":["x"]})", R"({"session":{}})",
+                            R"({"agent":true})", R"({"message":null})", R"({"max_input":"9"})",
+                            R"({"max_input":-1})", "[1,2]", "not json", ""}) {
+        const std::string why = funes::parse_local_request(bad, 100, 1000, r);
+        if (why.empty()) std::cerr << "  accepted: " << bad << "\n";
+        CHECK(!why.empty());
+    }
+    std::cout << "  ok: a request field of the wrong type is refused, not thrown\n";
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -150,6 +171,7 @@ int main() {
     failed += test_uid_mapping();
     failed += test_own_children_are_refused();
     failed += test_framing();
+    failed += test_request_fields_are_typed();
     fs::remove_all(kBase);
     if (failed) { std::cerr << failed << " test(s) failed\n"; return 1; }
     std::cout << "local: all tests passed\n";

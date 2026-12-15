@@ -389,6 +389,14 @@ OUT=$(FUNES_SOCKET="$SOCK" timeout 20 "$FUNES_BIN" ask "hello idle" < <(sleep 15
 if [ "$RC" = "0" ] && [ $(( $(date +%s) - T0 )) -lt 10 ] && echo "$OUT" | grep -q "MOCK-REPLY"; then
     ok "idle stdin is skipped after the grace period"
 else fail "idle stdin is skipped after the grace period" "rc=$RC $OUT"; fi
+# A field of the wrong type is refused, and the server is still there after
+# it (7.32.1: it was std::terminate in the serve thread).
+OUT=$(python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall(b"{\"message\":5}\n"); print(s.recv(4096).decode())' "$SOCK" 2>&1)
+check "mistyped funes.sock request refused" "$OUT" 'must be a string'
+check "server survives a mistyped request" "$(command curl -s "$BASE/api/auth/status")" '"authenticated"'
 OUT=$( { sleep 4; echo "late line"; } | ASK - "what broke" 2>&1); RC=$?
 if [ "$RC" = "0" ] && echo "$OUT" | grep -q "MOCK-SAW-INPUT: late line"; then ok "- waits for slow input"
 else fail "- waits for slow input" "rc=$RC $OUT"; fi
