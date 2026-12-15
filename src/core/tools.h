@@ -52,6 +52,8 @@ struct ToolContext {
     // tests keep compiling; the paths that matter — FunesAgent::run and
     // delegate_to_agent — all set it explicitly from the authenticated
     // request, and there is a test asserting delegation carries it across.
+    // Unlike MemoryStore's methods, this default *does* compile a forgotten
+    // user_id — into the admin's (review 7.32.1; CLAUDE.md says so now).
     int64_t user_id = 1;
     // What the caller is allowed to do. Checked at dispatch as well as when
     // the tool schema is built, because a model that can't see a tool will

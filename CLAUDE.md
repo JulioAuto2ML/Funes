@@ -541,7 +541,12 @@ Two things to keep in mind when touching this area:
   `MemoryStore` method takes the `user_id` it acts as, with no default value,
   and every query carries `WHERE user_id = ?`. The missing default is
   deliberate: a new call site that forgets to pass one fails to compile
-  rather than silently writing into the admin's data. Ownership checks live
+  rather than silently writing into the admin's data. `ToolContext` is the
+  exception, and the guarantee does not reach it: it defaults `user_id` to 1
+  and `permissions` to unrestricted so the positional contexts in tests
+  compile. Every production site sets both (`FunesAgent::run`,
+  `execute_proposal`, delegation, cron); a new one that forgets acts as the
+  admin with every tool. Ownership checks live
   on the statement itself (`DELETE ... WHERE id = ? AND user_id = ?`), so
   "not yours" and "not there" are the same answer and ids can't be probed.
 - **Authentication is enforced twice.** A pre-routing gate in `api.cpp`

@@ -61,8 +61,9 @@ Environment=FUNES_EMBED_URL=http://127.0.0.1:8081
 # in, and Funes reads set-but-empty as unset. Images go to the main model on
 # :8080, which needs an --mmproj loaded to actually read them.
 Environment=FUNES_VISION_URL=
-# funes.conf ships FUNES_ALLOW_SHELL=1. This install runs no shell commands
-# and no scheduled shell jobs.
+# funes.conf ships FUNES_ALLOW_SHELL=0 (since 5.0.1); this line keeps it off
+# here even if funes.local turns it on for hand runs. This install runs no
+# shell commands and no scheduled shell jobs.
 Environment=FUNES_ALLOW_SHELL=0
 # config/funes.local sets FUNES_CRON_ENABLED=0 so that a hand-run of
 # ./bin/funes does NOT fire the schedule; this line wins for the service.
