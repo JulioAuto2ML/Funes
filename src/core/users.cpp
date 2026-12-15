@@ -5,6 +5,7 @@
 #include "users.h"
 #include "password.h"
 #include "sqlite3.h"
+#include <algorithm>
 #include <cctype>
 #include <iostream>
 #include <stdexcept>
@@ -85,6 +86,45 @@ void add_column_if_missing(sqlite3* db, const char* table, const char* column,
                        column + " " + decl + ";").c_str());
 }
 
+// Every ordinary table on this file with a user_id column — MemoryStore's,
+// proposals, the extraction queue, whatever a later version adds — found by
+// asking SQLite rather than listed, so a new per-user table is covered without
+// anyone remembering this function. Virtual tables are skipped: vec0 and FTS5
+// need modules this connection has not loaded (their shadow tables are
+// ordinary and are covered).
+std::vector<std::string> tables_with_user_id(sqlite3* db) {
+    std::vector<std::string> names;
+    {
+        Stmt s(db, "SELECT name FROM sqlite_master WHERE type = 'table' "
+                   "AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'");
+        while (s.step()) names.push_back(s.col_text(0));
+    }
+    std::vector<std::string> out;
+    for (const auto& n : names) {
+        Stmt s(db, "SELECT 1 FROM pragma_table_info(?) WHERE name = 'user_id'");
+        s.bind_text(1, n);
+        if (s.step()) out.push_back(n);
+    }
+    return out;
+}
+
+std::string quoted(const std::string& name) {
+    std::string q = "\"";
+    for (char c : name) { q += c; if (c == '"') q += '"'; }
+    return q + "\"";
+}
+
+// BEGIN IMMEDIATE … COMMIT, rolled back on any throw. Immediate so that the
+// id chosen below is still free when it is inserted: `funes useradd` and the
+// server (ensure_system_account) are two processes on one file.
+struct ImmediateTxn {
+    sqlite3* db;
+    bool done = false;
+    explicit ImmediateTxn(sqlite3* d) : db(d) { exec_or_throw(db, "BEGIN IMMEDIATE"); }
+    void commit() { exec_or_throw(db, "COMMIT"); done = true; }
+    ~ImmediateTxn() { if (!done) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
+};
+
 } // namespace
 
 // ── construction / schema ─────────────────────────────────────────────────────
@@ -144,6 +184,46 @@ void UserStore::migrate() {
     // assistant into another language would be a worse surprise than the
     // wrong default.
     add_column_if_missing(db_, "users", "locale", "TEXT NOT NULL DEFAULT 'en'");
+
+    // 7.32.1: the ids of deleted accounts, never handed out again. `users.id`
+    // is a plain INTEGER PRIMARY KEY, so SQLite gave the next account
+    // max(id)+1 — deleting the newest account and creating another handed the
+    // newcomer the old one's memories, conversations, files and cron jobs,
+    // all keyed by a bare user_id. AUTOINCREMENT would need a rebuild of
+    // `users`, and with foreign_keys=ON a careless rebuild cascades away every
+    // session and jid mapping; a side table needs nothing rebuilt and is
+    // idempotent on an existing database. next_user_id() reads it.
+    exec_or_throw(db_, R"sql(
+        CREATE TABLE IF NOT EXISTS retired_user_ids (
+            id         INTEGER PRIMARY KEY,
+            username   TEXT NOT NULL,
+            deleted_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    )sql");
+}
+
+int64_t UserStore::next_user_id() {
+    int64_t hi = 0;
+    auto take = [&](const std::string& sql) {
+        Stmt s(db_, sql.c_str());
+        if (s.step()) hi = std::max(hi, s.col_int64(0));
+    };
+    take("SELECT COALESCE(MAX(id), 0) FROM users");
+    take("SELECT COALESCE(MAX(id), 0) FROM retired_user_ids");
+    // And any id some table still holds data for: an account deleted before
+    // retired_user_ids existed left its rows behind with no tombstone. Not
+    // while there are no accounts at all — the pre-4.0 migrations give legacy
+    // data to user #1 before anyone exists, and the first account must be #1
+    // to own it (ensure_system_account's comment).
+    bool any_user = false;
+    {
+        Stmt s(db_, "SELECT EXISTS(SELECT 1 FROM users)");
+        any_user = s.step() && s.col_int64(0) != 0;
+    }
+    if (any_user)
+        for (const auto& t : tables_with_user_id(db_))
+            take("SELECT COALESCE(MAX(user_id), 0) FROM " + quoted(t));
+    return hi + 1;
 }
 
 namespace funes {
@@ -204,17 +284,23 @@ int64_t UserStore::create_user(const std::string& username, const std::string& p
     const std::string hash = funes::hash_password(password);
 
     std::lock_guard<std::mutex> lock(mu_);
-    Stmt s(db_, "INSERT OR IGNORE INTO users(username, password_hash, display_name, role) "
-                "VALUES(?, ?, ?, ?)");
-    s.bind_text(1, username);
-    s.bind_text(2, hash);
-    s.bind_text(3, display_name);
-    s.bind_text(4, role);
+    ImmediateTxn txn(db_);
+    {
+        Stmt taken(db_, "SELECT 1 FROM users WHERE username = ?");
+        taken.bind_text(1, username);
+        if (taken.step()) return 0;   // the "username taken" signal the header documents
+    }
+    const int64_t id = next_user_id();
+    Stmt s(db_, "INSERT INTO users(id, username, password_hash, display_name, role) "
+                "VALUES(?, ?, ?, ?, ?)");
+    s.bind_int64(1, id);
+    s.bind_text(2, username);
+    s.bind_text(3, hash);
+    s.bind_text(4, display_name);
+    s.bind_text(5, role);
     s.step();
-    // OR IGNORE turns the UNIQUE violation into zero changed rows, which is
-    // the "username taken" signal the header documents.
-    if (sqlite3_changes(db_) == 0) return 0;
-    return sqlite3_last_insert_rowid(db_);
+    txn.commit();
+    return id;
 }
 
 std::optional<UserStore::User> UserStore::find_by_username(const std::string& username) {
@@ -253,12 +339,17 @@ int64_t UserStore::ensure_system_account(const std::string& username) {
     }
     // "!" is not a hash verify_password can accept (no PBKDF2 prefix), and
     // verify_login does not look at system rows anyway: two locks, one door.
-    Stmt s(db_, "INSERT INTO users(username, password_hash, display_name, role) "
-                "VALUES(?, '!', ?, 'system')");
-    s.bind_text(1, username);
+    ImmediateTxn txn(db_);
+    const int64_t id = next_user_id();
+    Stmt s(db_, "INSERT OR IGNORE INTO users(id, username, password_hash, display_name, role) "
+                "VALUES(?, ?, '!', ?, 'system')");
+    s.bind_int64(1, id);
     s.bind_text(2, username);
+    s.bind_text(3, username);
     s.step();
-    return sqlite3_changes(db_) > 0 ? sqlite3_last_insert_rowid(db_) : 0;
+    const bool inserted = sqlite3_changes(db_) > 0;
+    txn.commit();
+    return inserted ? id : 0;
 }
 
 std::optional<UserStore::User> UserStore::verify_login(const std::string& username,
@@ -300,13 +391,61 @@ bool UserStore::set_permissions(int64_t user_id, const std::string& permissions_
     return sqlite3_changes(db_) > 0;
 }
 
-bool UserStore::delete_user(int64_t id) {
+bool UserStore::delete_user(int64_t id, std::vector<std::string>* removed_jobs) {
     std::lock_guard<std::mutex> lock(mu_);
-    // auth_tokens and jid_users cascade (see migrate()).
-    Stmt s(db_, "DELETE FROM users WHERE id = ? AND role != 'system'");
-    s.bind_int64(1, id);
-    s.step();
-    return sqlite3_changes(db_) > 0;
+    ImmediateTxn txn(db_);
+    std::string username;
+    {
+        Stmt s(db_, "SELECT username FROM users WHERE id = ? AND role != 'system'");
+        s.bind_int64(1, id);
+        if (!s.step()) return false;
+        username = s.col_text(0);
+    }
+    // auth_tokens, jid_users and uid_users cascade (see migrate()).
+    {
+        Stmt s(db_, "DELETE FROM users WHERE id = ? AND role != 'system'");
+        s.bind_int64(1, id);
+        s.step();
+    }
+    {
+        Stmt s(db_, "INSERT OR IGNORE INTO retired_user_ids(id, username) VALUES(?, ?)");
+        s.bind_int64(1, id);
+        s.bind_text(2, username);
+        s.step();
+    }
+    // The account's scheduled jobs go with it, in the same transaction: until
+    // 7.32.1 they kept firing as a deleted owner, with a member's default
+    // permissions. cron_jobs is MemoryStore's table; on a database where it
+    // does not exist yet there is nothing to stop.
+    bool has_cron = false;
+    {
+        Stmt s(db_, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_jobs'");
+        has_cron = s.step();
+    }
+    if (has_cron) {
+        if (removed_jobs) {
+            Stmt s(db_, "SELECT id, name FROM cron_jobs WHERE user_id = ? ORDER BY id");
+            s.bind_int64(1, id);
+            while (s.step())
+                removed_jobs->push_back("#" + std::to_string(s.col_int64(0)) + " " + s.col_text(1));
+        }
+        Stmt s(db_, "DELETE FROM cron_jobs WHERE user_id = ?");
+        s.bind_int64(1, id);
+        s.step();
+    }
+    txn.commit();
+    return true;
+}
+
+std::vector<std::pair<std::string, int64_t>> UserStore::data_left_by(int64_t id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::vector<std::pair<std::string, int64_t>> out;
+    for (const auto& t : tables_with_user_id(db_)) {
+        Stmt s(db_, ("SELECT COUNT(*) FROM " + quoted(t) + " WHERE user_id = ?").c_str());
+        s.bind_int64(1, id);
+        if (s.step() && s.col_int64(0) > 0) out.emplace_back(t, s.col_int64(0));
+    }
+    return out;
 }
 
 std::vector<UserStore::User> UserStore::list_users() {

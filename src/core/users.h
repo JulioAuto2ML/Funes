@@ -28,6 +28,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct sqlite3;
@@ -114,9 +115,16 @@ public:
     // field needs no change here.
     bool set_permissions(int64_t user_id, const std::string& permissions_json);
 
-    // Also drops the user's tokens and jid mappings, so deleting an account
-    // can't leave a live credential pointing at a missing row.
-    bool delete_user(int64_t id);
+    // Also drops the user's tokens and jid/uid mappings, so deleting an
+    // account can't leave a live credential pointing at a missing row, and
+    // the account's cron jobs (named in `removed_jobs` when given), so they
+    // stop firing. The id is retired: no later account is ever given it, so
+    // the memories, conversations and files still keyed by it stay unreachable
+    // rather than becoming a newcomer's (7.32.1). They are not deleted here.
+    bool delete_user(int64_t id, std::vector<std::string>* removed_jobs = nullptr);
+
+    // Rows still keyed by `id`, per table — what a deleted account left behind.
+    std::vector<std::pair<std::string, int64_t>> data_left_by(int64_t id);
 
     std::vector<User> list_users();
 
@@ -165,4 +173,7 @@ private:
     std::mutex mu_;
 
     void migrate();
+    // max(any account, any retired id, any user_id data is kept under) + 1.
+    // Called with mu_ held, inside the inserting transaction.
+    int64_t next_user_id();
 };

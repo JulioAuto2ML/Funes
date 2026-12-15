@@ -38,6 +38,12 @@ Permissions Permissions::unrestricted() {
     return p;
 }
 
+Permissions Permissions::none() {
+    Permissions p;
+    p.none_ = true;
+    return p;
+}
+
 Permissions Permissions::parse(const std::string& json_text, bool is_admin) {
     Permissions p;
     p.admin_ = is_admin;
@@ -86,6 +92,7 @@ bool Permissions::is_installation_agent(const std::string& agent) {
 }
 
 bool Permissions::allows_agent(const std::string& agent) const {
+    if (none_) return false;
     if (admin_) return true;
     if (is_installation_agent(agent)) return false;
     // Empty means unrestricted, not "none" — see the header. Writing
@@ -96,6 +103,7 @@ bool Permissions::allows_agent(const std::string& agent) const {
 }
 
 bool Permissions::allows_tool(const std::string& tool) const {
+    if (none_) return false;
     if (admin_) return true;
     auto it = tools_.find(tool);
     if (it != tools_.end()) return it->second;   // explicit entry is final
@@ -103,6 +111,7 @@ bool Permissions::allows_tool(const std::string& tool) const {
 }
 
 bool Permissions::allows_privileged(const std::string& key) const {
+    if (none_) return false;
     if (admin_) return true;
     auto it = tools_.find(key);
     return it != tools_.end() && it->second;

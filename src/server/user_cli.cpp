@@ -273,11 +273,26 @@ int cmd_userdel(UserStore& users, const std::vector<std::string>& args) {
             return 1;
         }
     }
-    if (!users.delete_user(user->id)) {
+    std::vector<std::string> jobs;
+    if (!users.delete_user(user->id, &jobs)) {
         std::cerr << "Could not delete user '" << args[0] << "'.\n";
         return 1;
     }
-    std::cout << "Deleted '" << args[0] << "' (and its sessions and jid mappings).\n";
+    std::cout << "Deleted '" << args[0] << "' (id " << user->id
+              << ", and its sessions and jid/uid mappings).\n";
+    for (const auto& j : jobs) std::cout << "  removed scheduled job " << j << "\n";
+    // What stays, said out loud (7.32.1). The id is retired — no later account
+    // is given it — so these rows are unreachable, not inherited; they are
+    // kept rather than deleted because a mistaken userdel should not also be
+    // an unrecoverable one.
+    const auto left = users.data_left_by(user->id);
+    if (!left.empty()) {
+        std::cout << "Kept, unreachable (id " << user->id << " is never reused):";
+        for (const auto& [table, n] : left) std::cout << " " << table << "=" << n;
+        std::cout << "\n";
+    }
+    std::cout << "Its workspace directory, <FUNES_WORKSPACE_DIR>/" << user->id
+              << "/, is kept as well; remove it by hand if it is not wanted.\n";
     return 0;
 }
 

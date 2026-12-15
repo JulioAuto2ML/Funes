@@ -43,6 +43,11 @@ public:
     // Everything allowed — admins, and internal callers with no user context.
     static Permissions unrestricted();
 
+    // Nothing allowed: no agent, no tool, no privileged key. What a cron job
+    // whose owner no longer exists runs with (7.32.1) — until then that was
+    // parse("{}"), a member's defaults, under a comment that said "none".
+    static Permissions none();
+
     // Parses the users.permissions blob. Malformed JSON is not fatal: it
     // yields the defaults (which already deny the privileged tools) and logs,
     // because the alternative — refusing everything — locks a real person out
@@ -81,6 +86,7 @@ public:
 
 private:
     bool admin_ = false;
+    bool none_  = false;
     std::vector<std::string>    agents_;  // empty = every agent
     std::map<std::string, bool> tools_;   // absent = fall back to privilege
 };

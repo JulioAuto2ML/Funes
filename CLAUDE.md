@@ -118,7 +118,12 @@ it asserts that no account can read, delete or overwrite another's memories,
 turns, summaries, stored results, cron jobs or files. It also covers
 *fidelity* — a user still gets all of their own recall results when another
 account's pool is far larger — which is a different failure from a leak and
-the reason `vec_memories` is partitioned.
+the reason `vec_memories` is partitioned. And deletion (7.32.1): `userdel`
+retires the id (`retired_user_ids`; a new account's id is above every account,
+retired id and `user_id` any table still holds), so a newcomer never inherits
+a deleted account's rows; it removes the account's cron jobs and *keeps* its
+memories, turns and files, unreachable, listing what it kept. A cron job whose
+owner is missing anyway runs with `Permissions::none()`.
 
 ## Architecture
 
@@ -342,7 +347,8 @@ Three things compose with the layers above rather than sitting beside them:
   It dispatches through the same `run_script` tool an interactive call uses —
   one set of rules, not a second path nobody watches — and re-resolves both the
   agent's grant and the owner's permissions *at fire time*, so revoking either
-  stops the timer. `kind="shell"` follows the same rule since 5.0.1: it is
+  stops the timer — and so does deleting the owner (the job is removed with
+  the account, and a missing owner resolves to `Permissions::none()`). `kind="shell"` follows the same rule since 5.0.1: it is
   `execute_shell` deferred, so it needs the owner to be permitted
   `execute_shell` both when scheduled and when fired, on top of the global
   switch. Before that it checked only the switch — a member denied the shell

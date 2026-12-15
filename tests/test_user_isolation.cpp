@@ -16,6 +16,7 @@
 //               recall would just quietly get worse as accounts were added.
 
 #include "memory.h"
+#include "permissions.h"
 #include "users.h"
 #include "sqlite3.h"
 #include "tools.h"
@@ -485,8 +486,150 @@ int test_machine_pool_is_its_own() {
     return 0;
 }
 
+// userdel then useradd. users.id was a plain INTEGER PRIMARY KEY, so SQLite
+// gave the new account max(id)+1 — the deleted one's id when it was the
+// newest — and with it every row still keyed by that id: memories, history,
+// files, and cron jobs still firing (7.32.1).
+int test_a_deleted_account_is_never_inherited() {
+    const std::string db = temp_db("userdel");
+    UserStore users(db);
+    MemoryStore store(db, nullptr);
+    const int64_t alice = users.create_user("alice", "pw-alice-123", "", UserStore::ROLE_ADMIN);
+    const int64_t bob   = users.create_user("bob", "pw-bob-123", "", UserStore::ROLE_MEMBER);
+    CHECK(alice > 0 && bob > alice);
+
+    store.remember(bob, "funes", "Bob's locker code is 8642", "user");
+    store.append_turn(bob, "s-bob", "funes", "user", "my locker code is 8642");
+    MemoryStore::CronJob job;
+    job.name = "bob nightly"; job.kind = "agent"; job.agent = "funes";
+    job.task = "remind bob"; job.schedule = "0 9 * * *";
+    job.user_id = bob; job.next_run_at = 1000;
+    const int64_t job_id = store.create_cron_job(job);
+    CHECK(job_id > 0);
+
+    std::vector<std::string> removed;
+    CHECK(users.delete_user(bob, &removed));
+    CHECK(removed.size() == 1 && removed[0].find("bob nightly") != std::string::npos);
+    // The job is gone, not merely unlisted: the runner spans every owner.
+    CHECK(!store.get_cron_job(-1, job_id).has_value());
+    CHECK(store.due_cron_jobs(2000).empty());
+    // The data is kept, and said to be.
+    bool saw_memories = false;
+    for (const auto& [table, n] : users.data_left_by(bob))
+        if (table == "memories" && n == 1) saw_memories = true;
+    CHECK(saw_memories);
+
+    const int64_t carol = users.create_user("carol", "pw-carol-123", "", UserStore::ROLE_MEMBER);
+    CHECK(carol > 0);
+    CHECK(carol != bob);
+    CHECK(store.recall(carol, "funes", "locker code", 10).empty());
+    CHECK(store.recall(carol, "", "locker code", 10).empty());
+    CHECK(store.recent_turns(carol, "s-bob", 10).empty());
+    CHECK(store.list_cron_jobs(carol).empty());
+    // A system account is not handed the id either.
+    const int64_t machine = users.ensure_system_account("machine");
+    CHECK(machine > carol);
+    // Nor is a recreated "bob".
+    const int64_t bob2 = users.create_user("bob", "pw-bob-456", "", UserStore::ROLE_MEMBER);
+    CHECK(bob2 > machine);
+    CHECK(store.recall(bob2, "funes", "locker code", 10).empty());
+    return 0;
+}
+
+// A database from before 7.32.1: the old schema, no retired_user_ids, and an
+// account removed by the old userdel (the users row only). Opening it migrates
+// in place — twice, to be sure it is idempotent — sessions and jid mappings
+// survive, and the next account still does not get the deleted one's id,
+// because its rows are still there to say it was used.
+int test_pre_7_32_1_database_does_not_reuse_ids() {
+    const std::string db = temp_db("userdel_old");
+    {
+        sqlite3* raw = nullptr;
+        CHECK(sqlite3_open(db.c_str(), &raw) == SQLITE_OK);
+        const char* old_schema = R"sql(
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE users (
+                id            INTEGER PRIMARY KEY,
+                username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name  TEXT NOT NULL DEFAULT '',
+                password_hash TEXT NOT NULL,
+                role          TEXT NOT NULL DEFAULT 'member',
+                permissions   TEXT NOT NULL DEFAULT '{}',
+                created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+                locale        TEXT NOT NULL DEFAULT 'en'
+            );
+            CREATE TABLE auth_tokens (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                expires_at TEXT NOT NULL);
+            CREATE TABLE jid_users (
+                chat_jid TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);
+            CREATE TABLE uid_users (
+                uid INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);
+            INSERT INTO users(id, username, password_hash, role) VALUES (1, 'alice', 'x', 'admin');
+            INSERT INTO users(id, username, password_hash, role) VALUES (2, 'bob', 'x', 'member');
+            INSERT INTO jid_users VALUES ('5491100000000@s.whatsapp.net', 1);
+        )sql";
+        CHECK(sqlite3_exec(raw, old_schema, nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    {
+        MemoryStore store(db, nullptr);
+        store.remember(2, "funes", "Bob's locker code is 8642", "user");
+    }
+    {
+        sqlite3* raw = nullptr;
+        CHECK(sqlite3_open(db.c_str(), &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw, "PRAGMA foreign_keys=ON; DELETE FROM users WHERE id = 2;",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    { UserStore once(db); }
+    UserStore users(db);
+    const std::string token = users.create_token(1);
+    CHECK(users.resolve_token(token).has_value());
+    CHECK(users.resolve_jid("5491100000000@s.whatsapp.net").has_value());
+    const int64_t carol = users.create_user("carol", "pw-carol-123", "", UserStore::ROLE_MEMBER);
+    CHECK(carol == 3);
+    MemoryStore store(db, nullptr);
+    CHECK(store.recall(carol, "funes", "locker code", 10).empty());
+    return 0;
+}
+
+// The other side of that scan: the pre-4.0 migrations hand legacy data to
+// user #1 before any account exists, and the first account must still be #1.
+int test_first_account_is_still_one() {
+    const std::string db = temp_db("userdel_first");
+    {
+        MemoryStore store(db, nullptr);
+        store.remember(1, "funes", "a legacy memory", "user");
+    }
+    UserStore users(db);
+    CHECK(users.create_user("alice", "pw-alice-123", "", UserStore::ROLE_ADMIN) == 1);
+    return 0;
+}
+
+// What a cron job of a deleted owner runs with.
+int test_no_permissions_means_none() {
+    const auto none = funes::Permissions::none();
+    CHECK(!none.is_admin());
+    CHECK(!none.allows_agent("funes"));
+    CHECK(!none.allows_tool("recall"));
+    CHECK(!none.allows_tool("run_script"));
+    CHECK(!none.allows_tool("execute_shell"));
+    CHECK(!none.allows_privileged("run_script:journal"));
+    return 0;
+}
+
 int main() {
     int rc = 0;
+    rc |= test_a_deleted_account_is_never_inherited();
+    rc |= test_pre_7_32_1_database_does_not_reuse_ids();
+    rc |= test_first_account_is_still_one();
+    rc |= test_no_permissions_means_none();
     rc |= test_pre4_vec_table_is_rebuilt_before_first_recall();
     rc |= test_workspaces_are_isolated();
     rc |= test_memories_are_isolated();

@@ -1037,8 +1037,9 @@ void FunesApi::mount(httplib::Server& srv) {
             // field's presence is what tells the client which view it got.
             if (all) {
                 auto it = owners.find(j.user_id);
-                // A job whose owner has been deleted still runs and still has
-                // to be visible — it is the one most in need of cancelling.
+                // A job whose owner has been deleted (left by a userdel older
+                // than 7.32.1, which now removes them) is refused at fire time
+                // and still has to be visible — it is the one to cancel.
                 entry["owner"]    = it != owners.end() ? it->second : "(deleted user)";
                 entry["owner_id"] = j.user_id;
             }

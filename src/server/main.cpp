@@ -571,14 +571,16 @@ int main(int argc, char** argv) {
     register_cron_tool(tools, memory, defaults, workspace_dir, find_agent_for_cron);
     // Resolved per firing, not captured at schedule time, so revoking an
     // account's access also stops its already-scheduled jobs. A job whose
-    // owner has since been deleted resolves to no permissions at all rather
-    // than to unrestricted.
+    // owner has since been deleted resolves to no permissions at all —
+    // Permissions::none(), so every agent, script and shell job is refused.
+    // (userdel removes the jobs since 7.32.1; this covers a database where
+    // an older userdel left them.)
     auto find_permissions_for_cron = [&users](int64_t user_id) {
         auto u = users.find_by_id(user_id);
         if (!u) {
             std::cerr << "[cron] job owner " << user_id
-                      << " no longer exists; running with no permissions\n";
-            return funes::Permissions::parse("{}", /*is_admin=*/false);
+                      << " no longer exists; refusing its job\n";
+            return funes::Permissions::none();
         }
         return funes::Permissions::parse(u->permissions, u->is_admin());
     };
