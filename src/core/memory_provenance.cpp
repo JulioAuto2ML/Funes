@@ -43,6 +43,34 @@ std::string host_of(const std::string& url) {
 
 } // namespace
 
+void IdentifierProvenance::note_memory(int64_t id, const std::string& text, bool is_tainted,
+                                       const std::string& from) {
+    const identifiers::Found found = identifiers::extract(text);
+    if (found.empty()) return;
+    if (!is_tainted) {
+        for (const auto& kv : found) person.insert(kv.first);
+        return;
+    }
+    origin[id] = from;
+    for (const auto& kv : found) tainted[kv.first].insert(id);
+}
+
+void IdentifierProvenance::note_person(const std::string& text) {
+    for (const auto& kv : identifiers::extract(text)) person.insert(kv.first);
+}
+
+std::vector<IdentifierProvenance::Hit> IdentifierProvenance::untrusted(
+        const identifiers::Found& in_call) const {
+    std::vector<Hit> hits;
+    if (tainted.empty()) return hits;
+    for (const auto& kv : in_call) {
+        const auto it = tainted.find(kv.first);
+        if (it == tainted.end() || person.count(kv.first)) continue;
+        hits.push_back({kv.first, kv.second, it->second});
+    }
+    return hits;
+}
+
 std::string RunProvenance::describe() const {
     std::string out;
     size_t shown = 0;

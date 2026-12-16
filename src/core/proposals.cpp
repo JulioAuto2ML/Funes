@@ -48,7 +48,7 @@ void exec_or_throw(sqlite3* db, const char* sql) {
 }
 
 const char kColumns[] =
-    "id, user_id, agent, tool, args, session, origin, effect, status, result, created_at, decided_at, stage";
+    "id, user_id, agent, tool, args, session, origin, effect, status, result, created_at, decided_at, stage, triggers";
 
 Proposal read_row(Stmt& s) {
     Proposal p;
@@ -66,6 +66,8 @@ Proposal read_row(Stmt& s) {
     p.created_at = s.col_int64(10);
     p.decided_at = s.col_int64(11);
     p.stage      = s.col_text(12);
+    p.triggers   = nlohmann::json::parse(s.col_text(13), nullptr, false);
+    if (!p.triggers.is_array()) p.triggers = nlohmann::json::array();
     return p;
 }
 
@@ -103,6 +105,13 @@ ProposalStore::ProposalStore(const std::string& db_path) {
         while (s.step()) if (s.col_text(1) == "stage") has_stage = true;
     }
     if (!has_stage) exec_or_throw(db_, "ALTER TABLE proposals ADD COLUMN stage TEXT NOT NULL DEFAULT ''");
+    // 7.33: the identifiers that made the identifier gate hold a call.
+    bool has_triggers = false;
+    {
+        Stmt s(db_, "PRAGMA table_info(proposals)");
+        while (s.step()) if (s.col_text(1) == "triggers") has_triggers = true;
+    }
+    if (!has_triggers) exec_or_throw(db_, "ALTER TABLE proposals ADD COLUMN triggers TEXT NOT NULL DEFAULT ''");
 }
 
 ProposalStore::~ProposalStore() {
@@ -116,10 +125,10 @@ int64_t ProposalStore::now() const {
 int64_t ProposalStore::create(int64_t user_id, const std::string& agent, const std::string& tool,
                               const nlohmann::json& args, const std::string& session,
                               const std::string& origin, const std::string& effect,
-                              const std::string& stage) {
+                              const std::string& stage, const nlohmann::json& triggers) {
     std::lock_guard<std::mutex> lock(mu_);
-    Stmt s(db_, "INSERT INTO proposals (user_id, agent, tool, args, session, origin, effect, created_at, stage) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    Stmt s(db_, "INSERT INTO proposals (user_id, agent, tool, args, session, origin, effect, created_at, stage, triggers) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind_int64(1, user_id);
     s.bind_text(2, agent);
     s.bind_text(3, tool);
@@ -129,6 +138,7 @@ int64_t ProposalStore::create(int64_t user_id, const std::string& agent, const s
     s.bind_text(7, effect);
     s.bind_int64(8, now());
     s.bind_text(9, stage);
+    s.bind_text(10, triggers.is_array() && !triggers.empty() ? funes::dump_safe(triggers) : std::string());
     s.step();
     return sqlite3_last_insert_rowid(db_);
 }

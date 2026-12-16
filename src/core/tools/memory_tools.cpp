@@ -66,6 +66,12 @@ ToolResult recall_handler(MemoryStore& store, const json& args, const ToolContex
     if (results.empty())
         return {"No memories found for: " + query};
 
+    // 7.33: what it returns is in front of the model now, so the identifier
+    // gate knows where each destination in it came from.
+    if (ctx.provenance)
+        for (const auto& m : results)
+            ctx.provenance->ids.note_memory(m.id, m.text, m.tainted, m.origin);
+
     std::ostringstream oss;
     for (size_t i = 0; i < results.size(); ++i) {
         if (i > 0) oss << "\n";

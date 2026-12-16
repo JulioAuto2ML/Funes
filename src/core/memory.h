@@ -162,6 +162,14 @@ public:
     // Undo: brings `id` back into recall. False if it is not this user's or
     // was not superseded.
     bool unsupersede(int64_t user_id, int64_t id);
+
+    // 7.33: the person approved an action that rested on these tainted
+    // memories (the identifier gate, proposals.h): they are no longer tainted,
+    // and their origin says when ("…, verified:2026-12-16"). Only the
+    // caller's own rows — `WHERE id = ? AND user_id = ?` — and only ones still
+    // tainted, so it is idempotent. Returns how many changed. The text and the
+    // vector are untouched; a rejection never calls this.
+    int verify_memories(int64_t user_id, const std::vector<int64_t>& ids);
     // user_id < 0 counts every user's memories — for the startup banner and
     // other server-wide reporting, never for anything a user sees about
     // themselves.

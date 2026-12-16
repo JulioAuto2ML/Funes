@@ -20,16 +20,53 @@
 // source moves a score at all.
 
 #pragma once
+#include "identifiers.h"
 #include "json.hpp"
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace funes {
 
 struct Provenance {
     std::string origin;
     bool        tainted = false;
+};
+
+// Where the destinations in a run came from (7.33, identifiers.h). A tainted
+// memory in the prompt does not taint the run — 17% of yoda's live memories
+// are tainted and mostly plain facts, so a gate on that would fire on most
+// runs and be approved blind. What a planted memory can do is change *where*
+// something goes ("Alejandro's email is x@evil.com"), so the gate watches
+// identifiers, not facts: a call aimed at an identifier that only tainted
+// memories mentioned, and the person did not write, waits for them.
+struct IdentifierProvenance {
+    // identifier key → the tainted memories (injected into the prompt, or
+    // returned by `recall`) that mention it.
+    std::map<std::string, std::set<int64_t>> tainted;
+    // memory id → its origin, for saying where the claim came from.
+    std::map<int64_t, std::string> origin;
+    // What the person put in front of this run: their message, the clean turns
+    // of the conversation, their untainted memories. Never a specialist's
+    // task text — that is the model's, and delegating must not launder.
+    std::set<std::string> person;
+
+    // A memory the run has been shown.
+    void note_memory(int64_t id, const std::string& text, bool is_tainted, const std::string& origin);
+    // Text the person wrote.
+    void note_person(const std::string& text);
+
+    struct Hit {
+        std::string                 key;
+        std::string                 shown;      // as the call wrote it
+        std::set<int64_t>           memories;
+    };
+    // Of the identifiers a call carries, those a tainted memory mentioned and
+    // the person did not.
+    std::vector<Hit> untrusted(const identifiers::Found& in_call) const;
 };
 
 // The third-party content one agent run has read so far. Owned by
@@ -45,6 +82,10 @@ struct RunProvenance {
     // looked at three turns ago, so memories and the turn's own record keep
     // to what this run read itself.
     std::set<std::string> earlier;
+
+    // Destinations seen in memories and in the person's words (7.33). Inherited
+    // by a delegated run whole, like `sources`.
+    IdentifierProvenance ids;
 
     bool tainted() const { return !sources.empty(); }
     // For the effects gate: this run's reads, or text from earlier ones in

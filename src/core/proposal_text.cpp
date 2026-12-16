@@ -2,6 +2,7 @@
 #include "proposal_text.h"
 #include "text_utils.h"
 #include "tool_log.h"
+#include <algorithm>
 
 namespace funes {
 
@@ -127,6 +128,52 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
     return tool + " " + describe_args(args);
 }
 
+std::string trigger_lines(const Proposal& p, bool es) {
+    if (!p.triggers.is_array() || p.triggers.empty()) return "";
+    auto say = [es](const std::string& en, const std::string& sp) { return es ? sp : en; };
+    std::string out;
+    for (const auto& t : p.triggers) {
+        if (!t.is_object()) continue;
+        const std::string kind = t.value("kind", std::string());
+        const std::string noun =
+            kind == "email" ? say("the address", "la dirección")
+          : kind == "phone" ? say("the number", "el número")
+          : kind == "jid"   ? say("the WhatsApp contact", "el contacto de WhatsApp")
+          : kind == "host"  ? say("the site", "el sitio")
+                            : say("the destination", "el destino");
+        std::string from;
+        size_t n = 0;
+        if (t.contains("memories") && t["memories"].is_array())
+            for (const auto& m : t["memories"]) {
+                const std::string o = m.value("origin", std::string());
+                from += (from.empty() ? "" : say(" and ", " y ")) +
+                        (o.empty() ? say("an unknown origin", "origen desconocido") : o) +
+                        " (#" + std::to_string(m.value("id", int64_t(0))) + ")";
+                ++n;
+            }
+        out += (out.empty() ? "" : "\n") + std::string("   ⚠ ") + noun + " " + t.value("shown", std::string()) +
+               say(n > 1 ? " comes from memories learned from " : " comes from a memory learned from ",
+                   n > 1 ? " viene de memorias aprendidas de " : " viene de una memoria aprendida de ") +
+               from + say(", not from what you wrote.", ", no de lo que escribiste.");
+    }
+    if (out.empty()) return "";
+    return out + say("\n   Approving it also marks those memories as verified.",
+                    "\n   Al aprobar, esas memorias quedan verificadas.");
+}
+
+std::vector<int64_t> trigger_memory_ids(const Proposal& p) {
+    std::vector<int64_t> ids;
+    if (!p.triggers.is_array()) return ids;
+    for (const auto& t : p.triggers)
+        if (t.is_object() && t.contains("memories") && t["memories"].is_array())
+            for (const auto& m : t["memories"])
+                if (m.is_object() && m.contains("id") && m["id"].is_number_integer()) {
+                    const int64_t id = m["id"].get<int64_t>();
+                    if (id > 0 && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+                }
+    return ids;
+}
+
 std::string proposals_footer(const std::vector<Proposal>& made, bool es) {
     if (made.empty()) return "";
     std::string out = "\n\n—";
@@ -143,6 +190,7 @@ std::string proposals_footer(const std::vector<Proposal>& made, bool es) {
                             "» lo hace, «rechazar " + n + "» la descarta."
                       : "\n📋 Proposal #" + n + " (" + p.agent + "): " + what + ". «approve " + n +
                             "» does it, «reject " + n + "» drops it.";
+        if (const std::string t = trigger_lines(p, es); !t.empty()) out += "\n" + t;
     }
     return out;
 }

@@ -39,6 +39,12 @@ struct Proposal {
     std::string    status;      // pending | approved | rejected | done | failed
     std::string    result;      // the call's output once run, capped
     std::string    stage;       // staging.h: the call already ran against a copy; approving commits it
+    // 7.33, the identifier gate: why this call was held although its run had
+    // read nothing outside — [{key, kind, shown, memories: [{id, origin}]}],
+    // one per destination in the call that only tainted memories mentioned.
+    // Empty for a proposal made by the effects gate proper. Approving the
+    // proposal verifies those memories (MemoryStore::verify_memories).
+    nlohmann::json triggers = nlohmann::json::array();
     int64_t        created_at = 0;
     int64_t        decided_at = 0;
 };
@@ -55,7 +61,8 @@ public:
     int64_t create(int64_t user_id, const std::string& agent, const std::string& tool,
                    const nlohmann::json& args, const std::string& session,
                    const std::string& origin, const std::string& effect,
-                   const std::string& stage = "");
+                   const std::string& stage = "",
+                   const nlohmann::json& triggers = nlohmann::json::array());
 
     std::optional<Proposal> get(int64_t user_id, int64_t id);
 

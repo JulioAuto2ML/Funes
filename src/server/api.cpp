@@ -1437,6 +1437,24 @@ std::string FunesApi::answer_approval(const UserStore::User& user, const funes::
         return say("Dropped " + n + " (" + funes::describe_call(p->tool, p->args, false) + "). Nothing was done.",
                    "Descarté la " + n + " (" + funes::describe_call(p->tool, p->args, true) + "). No se hizo nada.");
 
+    // 7.33: approving a call the identifier gate held is the person vouching
+    // for the destination, so the memories it came from stop being tainted.
+    // Only theirs (verify_memories carries the user_id), and only on approval:
+    // «rechazar» leaves them as they are.
+    std::string verified_note;
+    if (const auto mem_ids = funes::trigger_memory_ids(*p); !mem_ids.empty()) {
+        try {
+            if (memory_.verify_memories(user.id, mem_ids) > 0) {
+                std::string list;
+                for (const int64_t id : mem_ids) list += (list.empty() ? "#" : ", #") + std::to_string(id);
+                verified_note = say(" Memory " + list + " is now marked as verified.",
+                                    " La memoria " + list + " quedó marcada como verificada.");
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "[gate] verifying memories of " << n << " failed: " << e.what() << "\n";
+        }
+    }
+
     ToolResult r;
     const AgentConfig cfg = find_agent(p->agent);
     const auto perms = funes::Permissions::parse(user.permissions, user.is_admin());
@@ -1459,9 +1477,9 @@ std::string FunesApi::answer_approval(const UserStore::User& user, const funes::
     // Said in the code's words (proposal_text.h), and "Done" only when it did
     // something: «aprobar 7» re-sent nothing and was answered "Listo".
     const std::string what = funes::describe_call(p->tool, p->args, es);
-    if (r.error) return say(n + " (" + what + ") failed: " + out, "La " + n + " (" + what + ") falló: " + out);
+    if (r.error) return say(n + " (" + what + ") failed: " + out, "La " + n + " (" + what + ") falló: " + out) + verified_note;
     if (r.nothing_done)
         return say(n + " (" + what + ") ran but changed nothing: " + out,
-                   "La " + n + " (" + what + ") corrió pero no se hizo nada: " + out);
-    return say("Done — " + n + " (" + what + "): " + out, "Listo — " + n + " (" + what + "): " + out);
+                   "La " + n + " (" + what + ") corrió pero no se hizo nada: " + out) + verified_note;
+    return say("Done — " + n + " (" + what + "): " + out, "Listo — " + n + " (" + what + "): " + out) + verified_note;
 }

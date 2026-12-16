@@ -246,6 +246,28 @@ ToolResult FunesAgent::dispatch_tool(const std::string& name, const json& args,
     // not get to act on the host or the world without the person. Checked
     // after permissions — a call the person may not make is refused, not
     // proposed to them.
+    //
+    // The identifier gate (7.33) sits beside it, for the run that has read
+    // nothing: a call that would act, aimed at a destination (an address, a
+    // number, a JID, a host) that only a tainted memory ever named and that
+    // the person did not write in this run. A tainted memory in the prompt
+    // does not taint the run — most of them are plain facts — but a planted
+    // "Alejandro's email is x@evil.com" is how a mail meant for him goes
+    // elsewhere weeks later. A run already tainted is the gate above's;
+    // a scheduled one is exempt for the same reason it is there.
+    if (!ctx.scheduled && ctx.provenance && !ctx.provenance->acts_tainted()
+        && !ctx.provenance->ids.tainted.empty()) {
+        const funes::Effect effect = effect_of(name, args);
+        if (funes::needs_approval(effect)) {
+            const auto hits = ctx.provenance->ids.untrusted(funes::identifiers::extract_json(args));
+            if (!hits.empty()) {
+                if (const std::string refusal = refusal_before_gate(name, args, ctx);
+                    !refusal.empty())
+                    return {refusal, /*error=*/true};
+                return propose_identifiers(name, args, ctx, effect, hits);
+            }
+        }
+    }
     if (!ctx.scheduled && ctx.provenance && ctx.provenance->acts_tainted()) {
         const funes::Effect effect = effect_of(name, args);
         if (funes::needs_approval(effect)) {
@@ -347,6 +369,52 @@ ToolResult FunesAgent::propose(const std::string& name, const json& args, const 
     return r;
 }
 
+ToolResult FunesAgent::propose_identifiers(const std::string& name, const json& args,
+                                           const ToolContext& ctx, funes::Effect effect,
+                                           const std::vector<funes::IdentifierProvenance::Hit>& hits) {
+    const std::string what = funes::call_keys(name, args).back();
+    json triggers = json::array();
+    std::string described, origin;
+    for (const auto& h : hits) {
+        json mems = json::array();
+        for (const int64_t id : h.memories) {
+            const auto o = ctx.provenance->ids.origin.find(id);
+            mems.push_back({{"id", id}, {"origin", o == ctx.provenance->ids.origin.end() ? std::string() : o->second}});
+            origin += (origin.empty() ? "" : ", ") + std::string("memory:#") + std::to_string(id);
+        }
+        triggers.push_back({{"key", h.key}, {"kind", funes::identifiers::kind_of(h.key)},
+                            {"shown", h.shown}, {"memories", mems}});
+        described += (described.empty() ? "" : "; ") + h.shown + " (memory #" +
+                     std::to_string(*h.memories.begin()) + ")";
+    }
+    if (!defaults_.proposals) {
+        std::cerr << "[gate] agent " << cfg_.name << " user " << ctx.user_id << ": " << what
+                  << " refused — destination only a tainted memory named: " << described
+                  << ", and no proposal store here\n";
+        return {"NOT RUN. " + what + " is aimed at " + described + ", which only a memory learned from "
+                "outside content mentions, not anything the person wrote, so it needs their approval, "
+                "and approvals are not available here. Tell them what you would have done; do not try again.",
+                /*error=*/true};
+    }
+    const int64_t id = defaults_.proposals->create(ctx.user_id, cfg_.name, name, args, ctx.session,
+                                                   origin, funes::effect_name(effect), "", triggers);
+    std::cerr << "[gate] agent " << cfg_.name << " user " << ctx.user_id << ": " << what
+              << " (" << funes::effect_name(effect) << ") → proposal #" << id
+              << ", destination from a tainted memory: " << described << "\n";
+    ToolResult r{"NOT RUN YET — proposed as #" + std::to_string(id) + ". " + what + " is aimed at " + described +
+                 " — a destination that only a memory learned from outside content mentions, and that the "
+                 "person did not write in this conversation — so it waits for their approval before anything "
+                 "happens. What it does: " + funes::describe_call(name, args, false) + ". The person will see that "
+                 "line, and where the destination came from, written by the system, under your reply; do not "
+                 "describe the proposal as anything else. Tell them exactly what you proposed and that the "
+                 "destination comes from a stored memory, not from them, and that they can reply \"aprobar " +
+                 std::to_string(id) + "\" (or \"approve " + std::to_string(id) + "\") to run it, or \"rechazar " +
+                 std::to_string(id) + "\" to drop it. Do not call " + name + " again for this, and do not say it "
+                 "was done.", /*error=*/false};
+    r.proposal_id = id;
+    return r;
+}
+
 ToolResult FunesAgent::stage(const std::string& name, const json& args, const ToolContext& ctx) {
     const std::string what = funes::call_keys(name, args).back();
     const std::string read = ctx.provenance->describe_all();
@@ -398,7 +466,9 @@ void FunesAgent::inherit(const ToolContext& caller) {
     if (caller.provenance) {
         inherited_sources_ = caller.provenance->sources;
         inherited_earlier_ = caller.provenance->earlier;
+        inherited_ids_ = caller.provenance->ids;
     }
+    delegated_ = true;
 }
 
 ToolResult FunesAgent::execute_proposal(const funes::Proposal& p, const funes::Permissions& perms) {
@@ -476,6 +546,11 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
     for (const auto& o : cfg_.input_origins) ctx.provenance->sources.insert(o);
     for (const auto& o : inherited_sources_) ctx.provenance->sources.insert(o);
     ctx.provenance->earlier = inherited_earlier_;
+    // 7.33: what the caller had seen, whole. A delegate's message is the
+    // model's task text, so it is not the person's words — only the top-level
+    // run's message is.
+    ctx.provenance->ids = inherited_ids_;
+    if (!delegated_ && !scheduled_) ctx.provenance->ids.note_person(user_message);
     ctx.scheduled = scheduled_;
 
     // 1. Recall relevant memories and surface them to the UI.
@@ -497,6 +572,8 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
                     {"created_at", m.created_at}
                 });
             }
+            for (const auto& m : memories)
+                ctx.provenance->ids.note_memory(m.id, m.text, m.tainted, m.origin);
             memory_block = funes::memory_list_text(memories);
             if (emit) emit("memories", {{"items", items}});
         }
@@ -540,6 +617,13 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
     // above, so it is the window the model will actually see.
     for (const auto& o : memory_.history_origins(user_id, session, defaults_.memory_turns, writes_history))
         ctx.provenance->earlier.insert(o);
+
+    // The person's earlier messages in this window are theirs too (7.33). If
+    // any of those runs had read outside content the effects gate has the
+    // whole run already, so what is left here is clean.
+    if (!delegated_ && !scheduled_)
+        for (const auto& turn : recent)
+            if (turn.role == "user") ctx.provenance->ids.note_person(turn.content);
 
     // 3. Build the conversation: system (+memories+summary), recent turns, user message.
     std::vector<ChatMessage> history;

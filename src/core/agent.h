@@ -205,6 +205,11 @@ private:
     bool                  scheduled_ = false;
     std::set<std::string> inherited_sources_;
     std::set<std::string> inherited_earlier_;
+    // 7.33: the destinations the caller's run had seen (identifiers.h), and
+    // whether this run is a delegate — whose message is the model's task text,
+    // not something the person wrote.
+    funes::IdentifierProvenance inherited_ids_;
+    bool                        delegated_ = false;
 
     // The effect class of one call (effects.h): built-in, script, MCP tool.
     // What the tool itself would refuse (script not granted, shell off), so
@@ -213,6 +218,11 @@ private:
                                     const ToolContext& ctx) const;
     funes::Effect effect_of(const std::string& name, const json& args) const;
     // Store the call as a proposal and say so, instead of running it.
+    // The identifier gate (7.33): the call aims at a destination only a
+    // tainted memory named. Stored as a proposal carrying `triggers`.
+    ToolResult propose_identifiers(const std::string& name, const nlohmann::json& args,
+                                   const ToolContext& ctx, funes::Effect effect,
+                                   const std::vector<funes::IdentifierProvenance::Hit>& hits);
     ToolResult propose(const std::string& name, const json& args, const ToolContext& ctx,
                        funes::Effect effect);
     // A host script's call: run it against a copy, store what it changed as a

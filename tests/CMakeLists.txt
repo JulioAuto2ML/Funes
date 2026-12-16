@@ -333,3 +333,7 @@ add_test(NAME llm_maintenance COMMAND test_llm_maintenance)
 add_executable(test_identifiers test_identifiers.cpp)
 target_link_libraries(test_identifiers PRIVATE funes_core)
 add_test(NAME identifiers COMMAND test_identifiers)
+
+add_executable(test_identifier_gate test_identifier_gate.cpp)
+target_link_libraries(test_identifier_gate PRIVATE funes_core)
+add_test(NAME identifier_gate COMMAND test_identifier_gate)

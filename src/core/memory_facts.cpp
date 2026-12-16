@@ -182,6 +182,25 @@ bool MemoryStore::unsupersede(int64_t user_id, int64_t id) {
     return sqlite3_changes(db_) > 0;
 }
 
+int MemoryStore::verify_memories(int64_t user_id, const std::vector<int64_t>& ids) {
+    int changed = 0;
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const int64_t id : ids) {
+        Stmt s(db_, "UPDATE memories SET tainted = 0, "
+                    "origin = CASE WHEN origin = '' THEN 'verified:' || date('now') "
+                    "ELSE origin || ', verified:' || date('now') END "
+                    "WHERE id = ? AND user_id = ? AND tainted = 1");
+        s.bind_int64(1, id);
+        s.bind_int64(2, user_id);
+        s.step();
+        if (sqlite3_changes(db_) > 0) {
+            ++changed;
+            std::cerr << "[memory] #" << id << " verified by its owner (user " << user_id << ")\n";
+        }
+    }
+    return changed;
+}
+
 std::pair<int64_t, double> MemoryStore::nearest_live(int64_t user_id, const std::string& agent,
                                                      const std::string& text, int64_t exclude_id) {
     std::vector<float> vec;

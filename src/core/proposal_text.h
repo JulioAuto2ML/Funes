@@ -32,6 +32,16 @@ namespace funes {
 // email unapprovable, and what was hidden was never the body, it was `to`.
 std::string describe_call(const std::string& tool, const nlohmann::json& args, bool es);
 
+// 7.33, for a proposal the identifier gate made: one line per destination that
+// only a tainted memory named — "la dirección x@evil.com viene de una memoria
+// aprendida de agent:gmail-assistant (#1105), no de lo que escribiste" — with
+// the identifier whole, and the note that approving verifies those memories.
+// "" for any other proposal.
+std::string trigger_lines(const Proposal& p, bool es);
+
+// The ids of the memories an approval of `p` verifies (0 for none).
+std::vector<int64_t> trigger_memory_ids(const Proposal& p);
+
 // The block appended to a reply for the proposals its run created, "" for
 // none: one line per proposal with the agent, describe_call and how to answer.
 std::string proposals_footer(const std::vector<Proposal>& made, bool es);
