@@ -202,6 +202,24 @@ list with incident context):
    on compression; `RunProvenance::earlier`, `acts_tainted()`): their text is
    in this run's context. Only the gate — memories and a turn's own record
    keep to what the run itself read, and the taint leaves with the window.
+   Since 7.33 a second, narrower gate sits beside it for the run that has read
+   nothing (`identifiers.h`, `IdentifierProvenance`): a tainted memory in the
+   prompt does *not* taint the run — on yoda ~17% of the person's live memories
+   are tainted and mostly plain facts, so that would fire on most runs and
+   teach the owner to approve blind — but the danger in one is an *identifier*
+   (a planted "Alejandro's email is x@evil.com" redirects a mail weeks later),
+   not a fact. So a `host`/`external` call whose arguments carry an address,
+   phone number, WhatsApp JID or URL host that only tainted memories (injected
+   into the prompt, or returned by `recall`) mentioned, and that the person did
+   not write in this run (their message, the clean turns of the conversation,
+   their untainted memories), is stored as a proposal whose text names the
+   identifier and the memory it came from (`Proposal::triggers`). Delegation
+   inherits both sets whole and never counts a specialist's `task` as the
+   person's words. Approving it *verifies* those memories (`tainted=0`, origin
+   gets `, verified:<date>`, `MemoryStore::verify_memories`, the approver's own
+   pool only), so the same action runs next time; rejecting leaves them.
+   Scheduled runs stay exempt, as above, and a run the first gate already holds
+   is not handled twice.
 
 When touching the agent loop, know which of these layers a change interacts
 with — they compose, and several were added specifically because an earlier

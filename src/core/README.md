@@ -164,6 +164,23 @@ production incidents (all documented in comments with dates):
     re-run and the call retried once. Logged as `context trimmed` and emitted
     as `context_trimmed`.
 
+
+11. **Identifier gate** (identifiers, memory_provenance, agent.cpp `dispatch_tool`,
+    7.33) -- the effects gate (`effects.h`) needs a run that read outside content,
+    and a tainted *memory* in the prompt does not make one (about 17% of
+    yoda's live memories are tainted, mostly facts). What a planted memory can
+    do is change where something goes, so `RunProvenance::ids` tracks
+    identifiers (`identifiers.h`: emails, phone numbers by their last ten
+    digits, WhatsApp JIDs, URL hosts): `tainted` maps each to the tainted
+    memories that mention it (injected, or returned by `recall`), `person` holds
+    those the person wrote (message, clean history turns, untainted memories).
+    A host/external call carrying an identifier in the first and not the second
+    is stored as a proposal with its `triggers` (`proposals.h`); the text says
+    which address came from which memory (`proposal_text.h`). A delegate
+    inherits both sets and its task text is never `person`. Approving marks the
+    memories verified (`MemoryStore::verify_memories`). Not applied to scheduled
+    runs, nor to a run `acts_tainted()` -- that is layer 10 of CLAUDE.md's list
+    already.
 ## Per-user isolation (4.0)
 
 Isolation is a property of the SQL, not of the handlers: every query carries
