@@ -10,6 +10,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import linkedin_token as lt
 
@@ -128,6 +129,66 @@ class Callback(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(self.calls, [])
         self.assertEqual(lt.load_kv(self.dir / ".env")["LI_ACCESS_TOKEN"], "old")
+
+
+class SaveEnv(unittest.TestCase):
+    """7.32.2: .env holds every credential; a rewrite never leaves it half
+    written."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        write_env(self.dir, NOW)
+        self.env = self.dir / ".env"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_renamed_into_place_0600_with_nothing_left_behind(self):
+        before = self.env.stat().st_ino
+        lt.save_env_values(self.env, {"LI_ACCESS_TOKEN": "new"})
+        self.assertNotEqual(self.env.stat().st_ino, before)      # a new file, renamed
+        self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
+        env = lt.load_kv(self.env)
+        self.assertEqual(env["LI_ACCESS_TOKEN"], "new")
+        self.assertEqual(env["GMAIL_ADDRESS"], "x@example.com")
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), [".env"])
+
+    def test_a_crash_before_the_rename_leaves_the_old_file(self):
+        with mock.patch.object(lt.os, "fsync", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                lt.save_env_values(self.env, {"LI_ACCESS_TOKEN": "new"})
+        self.assertEqual(lt.load_kv(self.env)["LI_ACCESS_TOKEN"], "old")
+        self.assertEqual(lt.load_kv(self.env)["LI_CLIENT_SECRET"], "secret")
+
+    def test_under_a_bind_mount_it_journals_then_writes_in_place(self):
+        # The callback unit: no rename onto a mount point.
+        before = self.env.stat().st_ino
+        with mock.patch.object(lt.os, "replace", side_effect=OSError(16, "busy")):
+            lt.save_env_values(self.env, {"LI_ACCESS_TOKEN": "new"})
+        self.assertEqual(self.env.stat().st_ino, before)          # the same file
+        self.assertEqual(lt.load_kv(self.env)["LI_ACCESS_TOKEN"], "new")
+        self.assertFalse(lt.journal_path(self.env).exists())
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_a_crash_mid_write_in_place_is_finished_by_the_next_run(self):
+        real = lt._write_in_place
+
+        def torn(path, text):
+            path.write_text(text[:10])            # truncated, then the power went
+            raise KeyboardInterrupt
+        with mock.patch.object(lt.os, "replace", side_effect=OSError(16, "busy")), \
+                mock.patch.object(lt, "_write_in_place", side_effect=torn):
+            with self.assertRaises(KeyboardInterrupt):
+                lt.save_env_values(self.env, {"LI_ACCESS_TOKEN": "new"})
+        self.assertNotIn("LI_CLIENT_SECRET", lt.load_kv(self.env))
+        self.assertTrue(lt.recover_env(self.env))
+        env = lt.load_kv(self.env)
+        self.assertEqual(env["LI_ACCESS_TOKEN"], "new")
+        self.assertEqual(env["LI_CLIENT_SECRET"], "secret")
+        self.assertFalse(lt.journal_path(self.env).exists())
+        self.assertFalse(lt.recover_env(self.env))
+        self.assertIs(lt._write_in_place, real)
 
 
 if __name__ == "__main__":

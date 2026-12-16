@@ -91,10 +91,7 @@ def load_config() -> dict:
     return cfg
 
 
-def save_env_values(path: Path, updates: dict) -> None:
-    """Replace (or append) KEY=value lines in place. Written in place rather
-    than renamed over: the unit bind-mounts this one file, and a rename onto
-    a mount point fails."""
+def _env_text(path: Path, updates: dict) -> str:
     lines = path.read_text().splitlines() if path.exists() else []
     seen = set()
     for i, line in enumerate(lines):
@@ -103,8 +100,84 @@ def save_env_values(path: Path, updates: dict) -> None:
             lines[i] = f"{key}={updates[key]}"
             seen.add(key)
     lines += [f"{k}={v}" for k, v in updates.items() if k not in seen]
-    with open(path, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
+
+
+def _write_synced(path: Path, text: str, mode: int = 0o600) -> None:
+    """Truncate-and-write, flushed to disk before returning."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _fsync_dir(d: Path) -> None:
+    try:
+        fd = os.open(d, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def journal_path(path: Path) -> Path:
+    """Where the complete new .env waits while .env is rewritten in place:
+    the state directory, which the callback unit can write."""
+    return path.parent / "linkedin" / "env.next"
+
+
+def save_env_values(path: Path, updates: dict) -> None:
+    """Replace (or append) KEY=value lines, never leaving .env half-written.
+
+    7.32.2: it used to be truncated and rewritten in place, so a crash in
+    between lost every credential in it. Now a temporary file in the same
+    directory (0600, fsynced) is renamed over it. That cannot work inside
+    linkedin-callback.service, where .env is a single-file bind mount in a
+    read-only directory (no temporary file there, and no rename onto a mount
+    point): there the complete new text is first written and fsynced to
+    linkedin/env.next, .env is rewritten in place and fsynced, and the journal
+    removed. A crash in between leaves env.next, which recover_env() — run by
+    every `check` and `serve` — copies back in."""
+    text = _env_text(path, updates)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        _write_synced(tmp, text)
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+        return
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    journal = journal_path(path)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    _write_synced(journal, text)
+    _fsync_dir(journal.parent)
+    _write_in_place(path, text)
+    journal.unlink()
+    _fsync_dir(journal.parent)
+
+
+def _write_in_place(path: Path, text: str) -> None:
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    _write_synced(path, text, mode)
+
+
+def recover_env(path: Path) -> bool:
+    """Finish a rewrite a crash interrupted (see save_env_values). True if
+    there was one."""
+    journal = journal_path(path)
+    if not journal.exists():
+        return False
+    _write_in_place(path, journal.read_text())
+    journal.unlink()
+    _fsync_dir(journal.parent)
+    log(f"finished an interrupted rewrite of {path} from {journal}")
+    return True
 
 
 # ── State: the one pending renewal ───────────────────────────────────────────
@@ -345,6 +418,7 @@ def main(argv=None) -> int:
                     help="the newsletter directory holding .env")
     args = ap.parse_args(argv)
     cfg = load_config()
+    recover_env(args.dir / ".env")
     if args.command == "check":
         return cmd_check(args.dir, cfg, time.time())
     if args.command == "url":

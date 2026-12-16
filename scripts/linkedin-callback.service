@@ -33,7 +33,9 @@ RestartSec=5
 
 # Same sandbox shape as whatsapp-autoresponder: $HOME is empty except its
 # code and config (read-only), the credentials file and the state directory.
-# .env is written in place, not renamed over, because it is a bind mount.
+# .env is written in place, not renamed over, because it is a bind mount;
+# the complete new text is journaled to linkedin/env.next first (7.32.2), so
+# a crash mid-write is finished by the next start instead of losing the file.
 ProtectSystem=strict
 ProtectHome=tmpfs
 PrivateTmp=yes
