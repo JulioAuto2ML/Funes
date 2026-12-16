@@ -426,11 +426,10 @@ int cmd_passwd(UserStore& users, const std::vector<std::string>& args) {
         std::cerr << "Could not change the password.\n";
         return 1;
     }
-    // Existing sessions deliberately survive a password change here: this
-    // command is the admin resetting a forgotten password, not a response to
-    // a stolen cookie. Revoking sessions on password change is worth adding
-    // once users can change their own.
-    std::cout << "Password updated for '" << args[0] << "'.\n";
+    // Every session the account had is gone with the old password (7.32.2):
+    // a reset is as often "someone has it" as "I forgot it", and the CLI
+    // cannot tell which.
+    std::cout << "Password updated for '" << args[0] << "'; its sessions were signed out.\n";
     return 0;
 }
 

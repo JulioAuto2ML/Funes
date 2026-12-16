@@ -677,6 +677,21 @@ int main(int argc, char** argv) {
             std::cerr << "[funes] pruned " << dropped << " stale tool results\n";
     }
 
+    // Expired sessions are already refused (the predicate is in resolve_token);
+    // this only keeps auth_tokens from growing forever. Until 7.32.2 nothing
+    // called purge_expired_tokens. At startup, then twice a day.
+    std::thread([&users] {
+        for (;;) {
+            try {
+                const int n = users.purge_expired_tokens();
+                if (n > 0) std::cerr << "[funes] purged " << n << " expired sessions\n";
+            } catch (const std::exception& e) {
+                std::cerr << "[funes] session purge failed: " << e.what() << "\n";
+            }
+            std::this_thread::sleep_for(std::chrono::hours(12));
+        }
+    }).detach();
+
     // Memory consolidation (see MemoryStore::consolidate): merge near-duplicate
     // memories, drop auto-captured ones that were never recalled. Sleeps first,
     // so a restart never costs an immediate LLM burst; FUNES_CONSOLIDATE=off

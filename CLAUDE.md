@@ -575,7 +575,8 @@ existing row, so `insert_vector` deletes then inserts.
 
 Session tokens are stored hashed (`sha256_hex`, `password.h`): the cookie
 value is the credential, the row is its digest, and a copy of `memory.db` is
-not a set of live sessions. `/api/login` throttles per address and per
+not a set of live sessions. A password change (`funes passwd`) signs out every
+session of that account, and expired tokens are purged twice a day (7.32.2). `/api/login` throttles per address and per
 username after five failures (429 + `Retry-After`, doubling to five minutes)
 before the PBKDF2 work is done, and the server caps request bodies at 64 MB
 because httplib reads the body before the auth gate runs.

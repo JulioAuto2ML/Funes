@@ -378,11 +378,24 @@ bool UserStore::set_password(int64_t user_id, const std::string& password) {
     const std::string hash = funes::hash_password(password);
 
     std::lock_guard<std::mutex> lock(mu_);
-    Stmt s(db_, "UPDATE users SET password_hash = ? WHERE id = ? AND role != 'system'");
-    s.bind_text(1, hash);
-    s.bind_int64(2, user_id);
-    s.step();
-    return sqlite3_changes(db_) > 0;
+    ImmediateTxn txn(db_);
+    {
+        Stmt s(db_, "UPDATE users SET password_hash = ? WHERE id = ? AND role != 'system'");
+        s.bind_text(1, hash);
+        s.bind_int64(2, user_id);
+        s.step();
+        if (sqlite3_changes(db_) == 0) return false;
+    }
+    // 7.32.2: and every session the account had. A password is changed
+    // because someone else may have it — or a cookie — and before this the
+    // old sessions kept working for their full 30 days.
+    {
+        Stmt s(db_, "DELETE FROM auth_tokens WHERE user_id = ?");
+        s.bind_int64(1, user_id);
+        s.step();
+    }
+    txn.commit();
+    return true;
 }
 
 bool UserStore::set_permissions(int64_t user_id, const std::string& permissions_json) {

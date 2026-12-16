@@ -95,6 +95,23 @@ int test_set_password() {
     CHECK(users.verify_login("carol", "new").has_value());
     CHECK(!users.verify_login("carol", "old").has_value());
     CHECK(!users.set_password(9999, "x"));
+
+    // 7.32.2: a new password ends every session the old one opened — the
+    // reason to change it is usually that someone else has it. Nobody
+    // else's sessions go.
+    int64_t dave = users.create_user("dave", "pw", "Dave", "member");
+    const std::string c1 = users.create_token(id, 30);
+    const std::string c2 = users.create_token(id, 30);
+    const std::string d1 = users.create_token(dave, 30);
+    CHECK(users.resolve_token(c1).has_value() && users.resolve_token(c2).has_value());
+    CHECK(users.set_password(id, "newer"));
+    CHECK(!users.resolve_token(c1).has_value());
+    CHECK(!users.resolve_token(c2).has_value());
+    CHECK(users.resolve_token(d1).has_value());
+    // A failed change revokes nothing.
+    const std::string c3 = users.create_token(id, 30);
+    CHECK(!users.set_password(id, ""));
+    CHECK(users.resolve_token(c3).has_value());
     return 0;
 }
 

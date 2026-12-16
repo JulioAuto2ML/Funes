@@ -108,6 +108,7 @@ public:
     std::optional<User> verify_login(const std::string& username,
                                      const std::string& password);
 
+    // Also revokes every session the account has (7.32.2).
     bool set_password(int64_t user_id, const std::string& password);
 
     // Stores the permissions blob verbatim (see permissions.h for the shape).
