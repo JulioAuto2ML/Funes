@@ -334,9 +334,53 @@ class GuardianTest(unittest.TestCase):
         self.assertIn("refusing member", msg)
         self.assertEqual(target.read_text(), "changed")    # not deleted first
 
+    # ── 7.32.2: the database is copied, never rolled back ────────────────────
+
+    def make_db(self, rows):
+        con = sqlite3.connect(self.root / "data" / "memory.db")
+        con.execute("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY, text TEXT)")
+        con.executemany("INSERT INTO memories(text) VALUES(?)", [(r,) for r in rows])
+        con.commit()
+        con.close()
+
+    def test_a_deploy_backs_up_the_database_and_undo_says_where(self):
+        self.make_db(["before"])
+        g = self.deployer(["bbb222"])
+        n = g.deploy()
+        snap = g.db_snapshot(n)
+        self.assertTrue(snap.exists())
+        con = sqlite3.connect(snap)
+        self.assertEqual(con.execute("SELECT text FROM memories").fetchall(), [("before",)])
+        con.close()
+        self.make_db(["after"])                # written by the new version
+        ok, msg = g.undo(n)
+        self.assertTrue(ok, msg)
+        self.assertIn("base de datos", msg)
+        self.assertIn(str(snap), msg)
+        con = sqlite3.connect(self.root / "data" / "memory.db")
+        self.assertEqual(len(con.execute("SELECT * FROM memories").fetchall()), 2)   # not restored
+        con.close()
+
+    def test_only_the_last_few_database_copies_are_kept(self):
+        self.make_db(["x"])
+        g = self.deployer(["b1", "b2", "b3", "b4"])
+        ids = [g.deploy() for _ in range(4)]
+        kept = [n for n in ids if g.db_snapshot(n).exists()]
+        self.assertEqual(kept, ids[-fg.KEEP_DB_SNAPSHOTS:])
+        # The undo of one whose copy was pruned says so.
+        for n in reversed(ids[1:]):
+            self.fake.git_head = g.load(n)["new_head"]
+            self.assertTrue(g.undo(n)[0])
+        self.fake.git_head = "b1"
+        ok, msg = g.undo(ids[0])
+        self.assertTrue(ok, msg)
+        self.assertIn("no se volvió atrás", msg)
+
     def test_deploy_with_nothing_new_is_not_a_change(self):
+        self.make_db(["x"])
         n = self.g.deploy()
         self.assertIsNone(n)
+        self.assertEqual(list(self.g.snaps.glob("*.memory.db")), [])
 
     # ── "deshacer N" over WhatsApp ────────────────────────────────────────────
 

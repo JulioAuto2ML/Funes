@@ -83,7 +83,10 @@ Production is `~/Funes` on yoda, same layout as here: `git pull --ff-only`,
 rebuild, then `systemctl --user restart funes` — or, since 7.19, all three as
 one watched change: `python3 scripts/funes_guardian.py deploy`, which goes back
 to the old commit and binary by itself if Funes stops answering or an incident
-opens in the next ten minutes (`funes_guardian.py list` / `undo N`). Units (copied from
+opens in the next ten minutes (`funes_guardian.py list` / `undo N`). Since
+7.32.2 it first copies `data/memory.db` (SQLite online backup, to
+`data/guardian/snap/<N>.memory.db`, the last three kept); an undo never
+restores it and says where the copy is. Units (copied from
 `scripts/*.service` to `~/.config/systemd/user/`): `funes` (:8485),
 `whatsapp-bridge` (:8090, personal number), `whatsapp-bridge-funes` (:8091,
 dedicated number), `whatsapp-autoresponder`. `funes` is `Type=notify` with a

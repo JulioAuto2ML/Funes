@@ -21,7 +21,9 @@ Who makes transactions today:
                   live self-modification the runtime has (src/core/guardian.h);
   deploy        — `funes_guardian.py deploy`: git pull --ff-only, build,
                   restart, watched; undone = git reset to the old commit and
-                  the old binary back.
+                  the old binary back. memory.db is copied first (online
+                  backup, the last KEEP_DB_SNAPSHOTS kept) but never restored
+                  by an undo, which says where the copy is (7.32.2).
 Runbooks (H2) will be the next.
 
 Usage:
@@ -57,6 +59,7 @@ DEPLOY_CONFIRM = 600
 FAILURES_TO_UNDO = 2           # consecutive failed checks (the timer runs every minute)
 ABANDON_AFTER = 3600           # begun, never applied: the change did not happen
 KEEP_DAYS = 30                 # snapshots of finished changes
+KEEP_DB_SNAPSHOTS = 3          # copies of memory.db taken by deploys (7.32.2)
 # An incident whose key also opened in this many days before a change is the
 # system's weather (a TV that does not answer), not something the change did.
 # 2026-11-14: the 7.20.0 deploy was undone over the TV job's usual timeout.
@@ -210,6 +213,45 @@ class Guardian:
                 if mine:
                     tar.extractall(self.root, members=mine, **kwargs)
 
+    def db_snapshot(self, n: int) -> Path:
+        return self.snaps / f"{n}.memory.db"
+
+    def backup_db(self, n: int):
+        """memory.db as it was before deploy #n, through SQLite's online
+        backup (a consistent copy while Funes writes; copying the file and
+        its WAL by hand is not)."""
+        if not self.db_path.exists():
+            return None
+        dest = self.db_snapshot(n)
+        tmp = dest.with_suffix(".tmp")
+        src = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=30)
+        try:
+            dst = sqlite3.connect(tmp)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.replace(tmp, dest)
+        return dest
+
+    def prune_db_snapshots(self):
+        """Only once a deploy is real: a no-op one must not cost a copy."""
+        copies = sorted(self.snaps.glob("*.memory.db"), key=lambda p: int(p.name.split(".")[0]))
+        for old in copies[:-KEEP_DB_SNAPSHOTS]:
+            old.unlink()
+
+    def db_note(self, t: dict) -> str:
+        """What an undone deploy did not put back. The database is never
+        restored by itself: everything written since the deploy — memories,
+        conversations, jobs — would go with it."""
+        snap = self.db_snapshot(t["id"])
+        if snap.exists():
+            return (f" La base de datos no se volvió atrás (tendría que perder lo escrito "
+                    f"desde el deploy); la copia de antes está en {snap}.")
+        return " La base de datos no se volvió atrás (no queda copia de antes de este deploy)."
+
     def restart_units(self, units):
         for unit in units:
             if unit == "funes":
@@ -284,7 +326,8 @@ class Guardian:
         return True, (f"↩️ Cambio #{n} deshecho ({t['reason']}): volví "
                       f"{', '.join(t['paths'])} a como estaban"
                       + (f" y el código a {t['git_head'][:7]}" if t.get("git_head") else "")
-                      + (f"; reinicio {', '.join(t['restart'])}" if t.get("restart") else "") + ".")
+                      + (f"; reinicio {', '.join(t['restart'])}" if t.get("restart") else "") + "."
+                      + (self.db_note(t) if t.get("git_head") else ""))
 
     # ── the timer ────────────────────────────────────────────────────────────
 
@@ -413,16 +456,28 @@ class Guardian:
                                 "and an undo is git reset --hard, which would lose them:\n" + dirty)
         old = self.run(["git", "rev-parse", "HEAD"], cwd=str(self.root), timeout=30)[1].strip()
         n = self.begin("deploy", "deploy", ["bin/funes"], restart=["funes"], git_head=old)
+        # 7.32.2: and the database. Not restored by an undo (that would lose
+        # what was written since), but there to go back to by hand when a
+        # new version's migration breaks it.
+        try:
+            self.backup_db(n)
+        except (OSError, sqlite3.Error) as e:
+            with self.locked():
+                (self.txns / f"{n}.json").unlink()
+                (self.snaps / f"{n}.tar").unlink(missing_ok=True)
+            raise GuardianError(f"could not back up {self.db_path} before deploying: {e}")
         rc, out = self.run(["git", "pull", "--ff-only", "origin", "main"], cwd=str(self.root), timeout=180)
         new = self.run(["git", "rev-parse", "HEAD"], cwd=str(self.root), timeout=30)[1].strip()
         if rc != 0 or new == old:
             with self.locked():
                 (self.txns / f"{n}.json").unlink()
                 (self.snaps / f"{n}.tar").unlink(missing_ok=True)
+                self.db_snapshot(n).unlink(missing_ok=True)
             if rc != 0:
                 raise GuardianError(f"git pull failed: {out.strip()[:300]}")
             log("already up to date; nothing deployed")
             return None
+        self.prune_db_snapshots()
         rc, out = self.run(["cmake", "--build", "build", f"-j{os.cpu_count() or 2}"],
                            cwd=str(self.root), timeout=3600)
         with self.locked():
