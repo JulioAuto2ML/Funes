@@ -102,6 +102,12 @@ int show_permissions(const UserStore::User& user) {
         return 0;
     }
     std::cout << "  raw: " << (user.permissions.empty() ? "{}" : user.permissions) << "\n";
+    const std::string why = funes::Permissions::invalid_reason(user.permissions);
+    if (!why.empty()) {
+        std::cout << "  MALFORMED (" << why << ") — denied every agent and tool until fixed "
+                     "(funes perms " << user.username << " --reset)\n";
+        return 0;
+    }
     std::cout << "  agents: ";
     nlohmann::json doc;
     try { doc = nlohmann::json::parse(user.permissions); } catch (...) { doc = nlohmann::json::object(); }
@@ -174,6 +180,14 @@ int cmd_perms(UserStore& users, const std::vector<std::string>& args) {
     // is half-valid must leave the stored blob exactly as it was, or a typo in
     // the third flag silently applies the first two.
     if (!changed) return show_permissions(*user);
+    // 7.32.2: never store a blob that parse() would read as "deny everything"
+    // — e.g. a hand-edited `"agents": "funes"` the flags above kept.
+    const std::string why = funes::Permissions::invalid_reason(doc.dump());
+    if (!why.empty()) {
+        std::cerr << "Refusing to store these permissions: " << why
+                  << ". Start over with --reset.\n";
+        return 1;
+    }
     if (user->is_admin())
         std::cout << "Note: " << user->username
                   << " is an admin, so these entries are stored but not enforced.\n";

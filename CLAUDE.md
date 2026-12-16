@@ -599,7 +599,9 @@ who for. Neither alone authenticates anything.
 ### Permissions
 
 `src/core/permissions.cpp` — two roles plus an optional per-user allowlist in
-`users.permissions`. `agents` absent/empty means all; a `tools` entry is
+`users.permissions`. A blob that is not valid (not JSON, `agents` not an array of
+names, `tools` not a map of booleans) denies everything and logs (7.32.2);
+`funes perms` refuses to store one. `agents` absent/empty means all; a `tools` entry is
 final, and a tool with no entry falls back to whether it is privileged
 (`execute_shell`, `create_agent`, `create_tool` denied by default). Enforced
 in four places, and all four are load-bearing: `/api/agents` filters,

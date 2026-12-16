@@ -44,35 +44,50 @@ Permissions Permissions::none() {
     return p;
 }
 
+std::string Permissions::invalid_reason(const std::string& json_text) {
+    if (json_text.empty()) return "";
+    json doc;
+    try {
+        doc = json::parse(json_text);
+    } catch (const std::exception& e) {
+        return std::string("not JSON (") + e.what() + ")";
+    }
+    if (!doc.is_object()) return "not a JSON object";
+    if (doc.contains("agents")) {
+        if (!doc["agents"].is_array()) return "\"agents\" is not an array";
+        for (const auto& a : doc["agents"])
+            if (!a.is_string()) return "\"agents\" holds something that is not a name";
+    }
+    if (doc.contains("tools")) {
+        if (!doc["tools"].is_object()) return "\"tools\" is not an object";
+        for (const auto& [name, allowed] : doc["tools"].items())
+            if (!allowed.is_boolean()) return "\"tools\".\"" + name + "\" is not true or false";
+    }
+    return "";
+}
+
 Permissions Permissions::parse(const std::string& json_text, bool is_admin) {
     Permissions p;
     p.admin_ = is_admin;
     if (is_admin || json_text.empty()) return p;
 
-    json doc;
-    try {
-        doc = json::parse(json_text);
-    } catch (const std::exception& e) {
-        std::cerr << "[permissions] ignoring malformed permissions blob ("
-                  << e.what() << "); falling back to member defaults\n";
-        return p;
+    // 7.32.2: a blob that does not say what it means denies everything. Until
+    // then it fell back to member defaults — every agent — so a typo that
+    // turned {"agents":["funes"]} into {"agents":"funes"} lifted the
+    // restriction it was written to impose. `funes perms` refuses to store
+    // such a blob, so this is a hand-edited row; the log line says which.
+    const std::string why = invalid_reason(json_text);
+    if (!why.empty()) {
+        std::cerr << "[permissions] malformed permissions blob (" << why
+                  << "); denying everything until it is fixed (funes perms <user> --reset)\n";
+        return none();
     }
-    if (!doc.is_object()) {
-        std::cerr << "[permissions] permissions must be a JSON object; "
-                     "falling back to member defaults\n";
-        return p;
-    }
-
-    // Each field is validated independently: a broken "tools" map should not
-    // discard a perfectly good "agents" list.
-    if (doc.contains("agents") && doc["agents"].is_array()) {
-        for (const auto& a : doc["agents"])
-            if (a.is_string()) p.agents_.push_back(a.get<std::string>());
-    }
-    if (doc.contains("tools") && doc["tools"].is_object()) {
+    const json doc = json::parse(json_text);
+    if (doc.contains("agents"))
+        for (const auto& a : doc["agents"]) p.agents_.push_back(a.get<std::string>());
+    if (doc.contains("tools"))
         for (const auto& [name, allowed] : doc["tools"].items())
-            if (allowed.is_boolean()) p.tools_[name] = allowed.get<bool>();
-    }
+            p.tools_[name] = allowed.get<bool>();
     return p;
 }
 

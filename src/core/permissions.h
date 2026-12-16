@@ -48,11 +48,16 @@ public:
     // parse("{}"), a member's defaults, under a comment that said "none".
     static Permissions none();
 
-    // Parses the users.permissions blob. Malformed JSON is not fatal: it
-    // yields the defaults (which already deny the privileged tools) and logs,
-    // because the alternative — refusing everything — locks a real person out
-    // of their own assistant over a stray comma.
+    // Parses the users.permissions blob. Empty means no blob: a member's
+    // defaults. A malformed one — not JSON, not an object, `agents` not an
+    // array of names, `tools` not a map of booleans — is none() and a log
+    // line (7.32.2; before, it was the defaults, which allow every agent, so a
+    // broken restriction was no restriction). Admins are not parsed.
     static Permissions parse(const std::string& json_text, bool is_admin);
+
+    // Why `json_text` is not a valid blob, or empty if it is (empty text is).
+    // What parse() fails closed on, and what `funes perms` refuses to store.
+    static std::string invalid_reason(const std::string& json_text);
 
     // An agent declaring `shared_identity` (one mailbox, one phone number, one
     // subscriber list — the installation's) is an admin's alone: an allowlist

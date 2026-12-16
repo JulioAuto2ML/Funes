@@ -137,18 +137,27 @@ int test_filter_tools_with_open_agent() {
     return 0;
 }
 
-int test_malformed_json_falls_back_to_defaults() {
-    // Not fatal, and specifically not "deny everything": a stray comma must
-    // not lock someone out of their own assistant. But it must also not
-    // quietly hand out the privileged tools.
-    for (const char* bad : {"", "{", "not json", "[]", "null", R"({"tools":42})",
-                            R"({"agents":"funes"})"}) {
+int test_malformed_json_fails_closed() {
+    // 7.32.2: a blob that does not say what it means grants nothing. Before,
+    // {"agents":"funes"} — one missing pair of brackets — read as "no agent
+    // list", i.e. every agent, the opposite of what was written.
+    for (const char* bad : {"{", "not json", "[]", "null", R"({"tools":42})",
+                            R"({"agents":"funes"})", R"({"agents":["funes", 3]})",
+                            R"({"tools":{"web_search":"yes"}})"}) {
+        CHECK(!Permissions::invalid_reason(bad).empty());
         auto p = Permissions::parse(bad, false);
-        CHECK(p.allows_tool("web_search"));
-        CHECK(p.allows_agent("funes"));
+        CHECK(!p.allows_tool("web_search"));
+        CHECK(!p.allows_agent("funes"));
         CHECK(!p.allows_tool("execute_shell"));
-        CHECK(!p.allows_tool("create_agent"));
+        CHECK(!p.allows_privileged("run_script:x"));
     }
+    // No blob is a member's defaults, and an admin is never parsed.
+    CHECK(Permissions::invalid_reason("").empty());
+    CHECK(Permissions::parse("", false).allows_agent("funes"));
+    CHECK(!Permissions::parse("", false).allows_tool("execute_shell"));
+    CHECK(Permissions::parse("not json", true).allows_tool("execute_shell"));
+    // Valid ones still parse, unknown keys included.
+    CHECK(Permissions::invalid_reason(R"({"agents":["funes"],"tools":{"x":true},"note":1})").empty());
     return 0;
 }
 
@@ -169,7 +178,7 @@ int main() {
     rc |= test_installation_agents_are_admin_only();
     rc |= test_filter_tools_only_narrows();
     rc |= test_filter_tools_with_open_agent();
-    rc |= test_malformed_json_falls_back_to_defaults();
+    rc |= test_malformed_json_fails_closed();
     rc |= test_unrestricted();
     if (rc == 0) std::cout << "test_permissions: all passed\n";
     return rc;

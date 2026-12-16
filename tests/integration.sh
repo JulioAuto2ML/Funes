@@ -1659,6 +1659,18 @@ OUT=$(FUNES_DB="$DB" "$FUNES_BIN" perms itadmin --deny execute_shell 2>&1)
 check "perms warns when the target is an admin" "$OUT" 'stored but not enforced'
 check "admin still resolves to everything"      "$OUT" 'every agent and every tool'
 
+# 7.32.2: a hand-edited blob that does not say what it means denies
+# everything, says so, and is not carried into a new one by a flag.
+python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("UPDATE users SET permissions = ? WHERE username = ?", ("{\"agents\":\"funes\"}", "itperms")); c.commit()' "$DB"
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" perms itperms 2>&1)
+check "a malformed blob is shown as denying everything" "$OUT" 'MALFORMED'
+RC=0; OUT=$(FUNES_DB="$DB" "$FUNES_BIN" perms itperms --allow web_search 2>&1) || RC=$?
+check "perms refuses to store a malformed blob" "$OUT" 'Refusing to store'
+check "perms refusal exits 1" "$RC" '^1$'
+FUNES_DB="$DB" "$FUNES_BIN" perms itperms --reset > /dev/null 2>&1
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" perms itperms 2>&1)
+check "reset repairs a malformed blob" "$OUT" 'raw: {}'
+
 ITPERMS_ID=$(FUNES_DB="$DB" "$FUNES_BIN" userlist 2>&1 | awk '$3 == "itperms" {print $1}')
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" userdel itperms 2>&1)
 check "userdel says how to purge" "$OUT" "user-purge $ITPERMS_ID --apply"
