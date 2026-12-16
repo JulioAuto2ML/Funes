@@ -126,6 +126,10 @@ void Runner::record(const std::string& probe, const std::vector<CheckResult>& ch
                     if (!action.empty()) store_.set_action(inc->id, action);
                 }
             }
+        } else if (t == incidents::Transition::Reopened) {
+            // Flapping (7.32.2): same incident, already told and acted on.
+            std::cerr << "[probe] reopened " << c.key << " (failed again within "
+                      << incidents::kFlapSeconds / 60 << " min of resolving)\n";
         } else if (t == incidents::Transition::Resolved) {
             ++r.resolved;
             std::cerr << "[probe] resolved " << c.key << "\n";
@@ -151,7 +155,7 @@ void Runner::run_failed(const std::string& probe, const std::string& why, int fa
 void Runner::send_notices(int64_t now, Report& r) {
     if (!opt_.notify || now < next_notice_try_) return;
     const bool quiet = opt_.local_hour && in_quiet_hours(opt_.quiet_hours, opt_.local_hour(now));
-    for (const auto& i : store_.pending_notices()) {
+    for (const auto& i : store_.pending_notices(now)) {
         if (quiet && i.severity != "critical") continue;
         if (!opt_.notify(i)) {
             std::cerr << "[probe] could not send the notice for " << i.key
@@ -175,6 +179,17 @@ void Runner::send_notices(int64_t now, Report& r) {
 
 Report Runner::tick(int64_t now) {
     Report r;
+    // Once a day: resolved incidents older than kKeepResolvedSeconds go
+    // (7.32.2; the table only grew).
+    if (now - last_prune_ >= 24 * 3600) {
+        last_prune_ = now;
+        try {
+            if (int n = store_.prune_resolved(now - incidents::kKeepResolvedSeconds))
+                std::cerr << "[probe] pruned " << n << " old resolved incident(s)\n";
+        } catch (const std::exception& e) {
+            std::cerr << "[probe] pruning incidents failed: " << e.what() << "\n";
+        }
+    }
     auto due = [this, now](const std::string& name, int every) {
         auto it = last_run_.find(name);
         return it == last_run_.end() || now - it->second >= every;

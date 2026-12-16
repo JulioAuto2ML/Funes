@@ -53,10 +53,55 @@ int test_one_incident_while_it_keeps_failing() {
     CHECK(s.observe(pass("p:llm"), 1, 1000) == Transition::Resolved);
     CHECK(s.open_incidents().empty());
     CHECK(s.get(open[0].id)->resolved_at == 1000);
-    // Passing again is nothing; failing again is a new incident.
+    // Passing again is nothing; failing again, once it has stayed fixed
+    // past the flapping window, is a new incident.
     CHECK(s.observe(pass("p:llm"), 1, 1300) == Transition::None);
-    CHECK(s.observe(fail("p:llm"), 1, 1600) == Transition::Opened);
+    CHECK(s.observe(fail("p:llm"), 1, 1000 + kFlapSeconds + 1) == Transition::Opened);
     CHECK(s.recent(0).size() == 2);
+    return 0;
+}
+
+// 7.32.2: fail, pass, fail within half an hour is the same incident — one
+// row, one opening notice, one resolved notice once it really stays fixed.
+int test_a_flapping_check_is_one_incident() {
+    IncidentStore s(temp_db("flap"));
+    CHECK(s.observe(fail("p:tv"), 1, 100) == Transition::Opened);
+    for (const auto& i : s.pending_notices(100)) s.mark_noticed(i.id, false);
+    CHECK(s.observe(pass("p:tv"), 1, 400) == Transition::Resolved);
+    auto pending = s.pending_notices(400);
+    CHECK(pending.size() == 1 && pending[0].resolved_at == 400);   // the first resolution is told
+    s.mark_noticed(pending[0].id, true);
+    const int64_t id = pending[0].id;
+
+    CHECK(s.observe(fail("p:tv", "down again"), 1, 700) == Transition::Reopened);
+    CHECK(s.recent(0).size() == 1);
+    auto inc = s.get(id);
+    CHECK(inc->resolved_at == 0 && inc->opened_at == 100 && inc->summary == "down again");
+    CHECK(s.pending_notices(700).empty());                          // no second opening notice
+
+    CHECK(s.observe(pass("p:tv"), 1, 1000) == Transition::Resolved);
+    CHECK(s.observe(fail("p:tv"), 1, 1300) == Transition::Reopened);
+    CHECK(s.observe(pass("p:tv"), 1, 1600) == Transition::Resolved);
+    CHECK(s.pending_notices(1600).empty());                         // held while it may flap again
+    CHECK(s.pending_notices(1600 + kFlapSeconds).size() == 1);      // then told, once
+    CHECK(s.recent(0).size() == 1);
+
+    // Past the window it is a new problem.
+    CHECK(s.observe(fail("p:tv"), 1, 1600 + kFlapSeconds + 1) == Transition::Opened);
+    CHECK(s.recent(0).size() == 2);
+    return 0;
+}
+
+int test_old_resolved_incidents_are_pruned() {
+    IncidentStore s(temp_db("prune"));
+    CHECK(s.observe(fail("p:old"), 1, 100) == Transition::Opened);
+    CHECK(s.observe(pass("p:old"), 1, 200) == Transition::Resolved);
+    CHECK(s.observe(fail("p:still"), 1, 150) == Transition::Opened);     // open, however old
+    CHECK(s.observe(fail("p:new"), 1, 100 + kKeepResolvedSeconds) == Transition::Opened);
+    CHECK(s.observe(pass("p:new"), 1, 200 + kKeepResolvedSeconds) == Transition::Resolved);
+    CHECK(s.prune_resolved(300 + kKeepResolvedSeconds - kKeepResolvedSeconds + 1) == 1);
+    CHECK(s.recent(0).size() == 2);
+    CHECK(s.open_for("p:still").has_value());
     return 0;
 }
 
@@ -156,6 +201,8 @@ int main() {
     rc |= test_a_flaky_check_is_not_an_incident();
     rc |= test_notices_stay_pending_until_marked();
     rc |= test_resolved_before_told_is_one_notice();
+    rc |= test_a_flapping_check_is_one_incident();
+    rc |= test_old_resolved_incidents_are_pruned();
     rc |= test_unreported_checks_are_resolved();
     rc |= test_evidence_is_capped();
     if (rc == 0) std::cout << "test_incidents: all passed\n";

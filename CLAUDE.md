@@ -492,7 +492,10 @@ noticing, no repairs). `src/core/probes.h` runs library scripts with a
 and a built-in `jobs` probe; `src/core/incidents.h` keeps one open incident
 per failing check and a pending notice for it, sent to every admin with a
 mapped jid from Funes's own number (`notify_user`'s bridge), held through
-`FUNES_INCIDENT_QUIET_HOURS` unless critical. A cron job's `require_tools`
+`FUNES_INCIDENT_QUIET_HOURS` unless critical. A check that fails again within 30
+minutes of resolving reopens its incident (no second opening notice, no
+second heal; the "resolved" waits until it stays fixed), and resolved
+incidents older than 90 days are pruned (7.32.2). A cron job's `require_tools`
 joins the run's completion contract, so a reminder that sent nothing is a
 failed run — and an incident — rather than "ok".
 

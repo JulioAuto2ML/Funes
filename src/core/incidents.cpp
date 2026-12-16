@@ -3,6 +3,7 @@
 #include "sqlite_util.h"
 #include "text_utils.h"
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 using funes::sqlite::Stmt;
@@ -88,6 +89,8 @@ IncidentStore::IncidentStore(const std::string& db_path) {
     funes::sqlite::add_column_if_missing(db_, "incidents", "action", "TEXT NOT NULL DEFAULT ''");
     // 7.25.3: when a reminder last went out (0 = none yet).
     funes::sqlite::add_column_if_missing(db_, "incidents", "reminded_at", "INTEGER NOT NULL DEFAULT 0");
+    // 7.32.2: how many times it was reopened within kFlapSeconds of resolving.
+    funes::sqlite::add_column_if_missing(db_, "incidents", "reopened", "INTEGER NOT NULL DEFAULT 0");
 }
 
 IncidentStore::~IncidentStore() {
@@ -141,6 +144,31 @@ Transition IncidentStore::observe(const CheckResult& r, int fail_after, int64_t 
         return Transition::None;
     }
     if (failures < std::max(1, fail_after)) return Transition::None;
+
+    // Flapping (7.32.2): the same check resolved a moment ago is the same
+    // problem. Its row is reopened, keeping its opening time, whether its
+    // people were told it opened and what the healer did — so no second
+    // opening notice and no second healing attempt. Its "resolved" is due
+    // again, and held until it stays resolved (pending_notices).
+    {
+        Stmt f(db_, "SELECT id FROM incidents WHERE key = ? AND resolved_at > 0 "
+                    "AND resolved_at >= ? ORDER BY resolved_at DESC LIMIT 1");
+        f.bind_text(1, r.key);
+        f.bind_int64(2, now - kFlapSeconds);
+        if (f.step()) {
+            const int64_t id = f.col_int64(0);
+            Stmt u(db_, "UPDATE incidents SET resolved_at = 0, summary = ?, evidence = ?, "
+                        "last_seen_at = ?, occurrences = occurrences + 1, severity = ?, "
+                        "reopened = reopened + 1, noticed_resolved = 0 WHERE id = ?");
+            u.bind_text(1, r.summary);
+            u.bind_text(2, capped(r.evidence));
+            u.bind_int64(3, now);
+            u.bind_text(4, severity);
+            u.bind_int64(5, id);
+            u.step();
+            return Transition::Reopened;
+        }
+    }
 
     // Opened once fail_after is reached; the failures before it count too.
     Stmt s(db_, "INSERT INTO incidents(key, severity, summary, evidence, opened_at, "
@@ -216,10 +244,20 @@ void IncidentStore::set_action(int64_t id, const std::string& action) {
     s.step();
 }
 
-std::vector<Incident> IncidentStore::pending_notices() {
+std::vector<Incident> IncidentStore::pending_notices(int64_t now) {
     std::lock_guard<std::mutex> lock(mu_);
-    return query(db_, "WHERE noticed_open = 0 OR (resolved_at > 0 AND noticed_resolved = 0) "
-                      "ORDER BY id");
+    return query(db_, "WHERE (noticed_open = 0 OR (resolved_at > 0 AND noticed_resolved = 0)) "
+                      "AND NOT (reopened > 0 AND resolved_at > 0 AND resolved_at > ?) "
+                      "ORDER BY id",
+                 now > 0 ? now - kFlapSeconds : std::numeric_limits<int64_t>::max(), true);
+}
+
+int IncidentStore::prune_resolved(int64_t before) {
+    std::lock_guard<std::mutex> lock(mu_);
+    Stmt s(db_, "DELETE FROM incidents WHERE resolved_at > 0 AND resolved_at < ?");
+    s.bind_int64(1, before);
+    s.step();
+    return sqlite3_changes(db_);
 }
 
 void IncidentStore::mark_noticed(int64_t id, bool resolved) {

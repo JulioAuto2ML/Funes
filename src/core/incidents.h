@@ -62,7 +62,18 @@ struct Incident {
     bool        reminder = false;
 };
 
-enum class Transition { None, Opened, Resolved };
+// Reopened (7.32.2): the check failed again within kFlapSeconds of its last
+// incident's resolution, and that incident is open again — same row, no
+// second opening notice, no second healing attempt.
+enum class Transition { None, Opened, Resolved, Reopened };
+
+// A check that passes and fails again within this long is flapping, not
+// breaking anew (7.32.2: a check oscillating every few minutes was two
+// WhatsApps per oscillation and a row each).
+constexpr int64_t kFlapSeconds = 30 * 60;
+
+// Resolved incidents older than this are deleted (prune_resolved).
+constexpr int64_t kKeepResolvedSeconds = 90LL * 24 * 3600;
 
 // Evidence is capped before it is stored: it is a log excerpt for a person,
 // not a log.
@@ -77,8 +88,13 @@ public:
 
     // Records one result. A failing check opens an incident only after
     // `fail_after` failures in a row (a flaky check is not an incident), and
-    // a passing one resolves it at once.
+    // a passing one resolves it at once. One resolved less than kFlapSeconds
+    // ago is reopened instead of a new one opened (7.32.2).
     Transition observe(const CheckResult& r, int fail_after, int64_t now);
+
+    // Deletes incidents resolved before `before`; open ones stay whatever
+    // their age. Returns how many went. Until 7.32.2 the table only grew.
+    int prune_resolved(int64_t before);
 
     // Resolves every open incident whose key starts with `prefix` and is not
     // in `seen`: a probe that ran and no longer reports a check (a cron job
@@ -93,8 +109,11 @@ public:
     std::optional<Incident> open_for(const std::string& key);
     void set_action(int64_t id, const std::string& action);
 
-    // Incidents with something nobody has been told yet, oldest first.
-    std::vector<Incident> pending_notices();
+    // Incidents with something nobody has been told yet, oldest first. Given
+    // `now`, the "resolved" of an incident that has already been reopened is
+    // held until it has stayed resolved kFlapSeconds (7.32.2): a flapping
+    // check is told open once and resolved once, not once per oscillation.
+    std::vector<Incident> pending_notices(int64_t now = 0);
     // After a notice went out. `resolved` also marks the opening as told
     // (one message said both).
     void mark_noticed(int64_t id, bool resolved);

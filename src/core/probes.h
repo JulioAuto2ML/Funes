@@ -96,6 +96,7 @@ private:
     Options opt_;
     std::map<std::string, int64_t> last_run_;
     int64_t next_notice_try_ = 0;
+    int64_t last_prune_ = 0;
 };
 
 // {"checks": [...]} → results keyed "<probe>:<name>". "" or why the shape is wrong.
