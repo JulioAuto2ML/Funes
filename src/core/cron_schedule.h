@@ -39,9 +39,9 @@ struct CronExpr {
 CronExpr parse_cron_expr(const std::string& expr);
 
 // The next time at or after `from` (exclusive of `from` itself) that matches
-// `expr`, in local time. Walks forward minute by minute — a year is ~525k
-// steps, trivial at this call frequency (once per scheduled job, not per
-// poll tick).
+// `expr`, in local time. Walks forward, a day at a time over days that
+// cannot match and an hour at a time over hours, for up to eight years (a
+// leap day, 7.32.2); throws if nothing matches by then.
 //
 // day_of_month and day_of_week are OR'd when both are restricted (non-"*"),
 // matching standard cron semantics: "run on the 1st OR on a Monday".

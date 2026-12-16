@@ -5,6 +5,7 @@
 
 #include "cron_schedule.h"
 #include <ctime>
+#include <stdexcept>
 #include <iostream>
 
 using namespace funes::cron;
@@ -159,6 +160,50 @@ int test_next_run_weekday_or_semantics() {
     return 0;
 }
 
+// 7.32.2: day-of-week ranges that end on the second Sunday, numbers with
+// trailing junk, and a leap day scheduled after February.
+int test_day_of_week_ranges_with_seven() {
+    CHECK(parse_cron_expr("0 9 * * 5-7").days_of_week == std::set<int>({0, 5, 6}));
+    CHECK(parse_cron_expr("0 9 * * 1-7").days_of_week == std::set<int>({0, 1, 2, 3, 4, 5, 6}));
+    // 0-7 is every day, not "Sunday" (both ends used to fold to 0).
+    CHECK(parse_cron_expr("0 9 * * 0-7").days_of_week.size() == 7);
+    CHECK(parse_cron_expr("0 9 * * 7-7").days_of_week == std::set<int>({0}));
+    CHECK(parse_cron_expr("0 9 * * 1-7/2").days_of_week == std::set<int>({0, 1, 3, 5}));
+    return 0;
+}
+
+int test_numbers_must_be_whole() {
+    auto rejects = [](const std::string& expr) {
+        try { parse_cron_expr(expr); return false; }
+        catch (const std::exception&) { return true; }
+    };
+    CHECK(rejects("*/5x * * * *"));
+    CHECK(rejects("5abc * * * *"));
+    CHECK(rejects("1-5x * * * *"));
+    CHECK(rejects("+5 * * * *"));
+    CHECK(rejects("0 9 * * 1-"));
+    CHECK(rejects("0 9 * * -1"));
+    CHECK(rejects("*/ * * * *"));
+    CHECK(rejects("99999999999 * * * *"));
+    CHECK(!rejects("05 09 * * 1"));
+    return 0;
+}
+
+int test_leap_day_after_february() {
+    // Created in March of a non-leap year: the next 29 February is almost
+    // two years away, past the old one-year search, which threw.
+    CronExpr leap = parse_cron_expr("0 0 29 2 *");
+    CHECK(next_run_after(leap, make_time(2026, 3, 10, 12, 0)) == make_time(2028, 2, 29, 0, 0));
+    // From just after one, the next is four years on.
+    CHECK(next_run_after(leap, make_time(2028, 2, 29, 0, 1)) == make_time(2032, 2, 29, 0, 0));
+    // Still an error when nothing can ever match.
+    bool threw = false;
+    try { next_run_after(parse_cron_expr("0 0 30 2 *"), make_time(2026, 1, 1, 0, 0)); }
+    catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_parse_valid();
@@ -166,6 +211,9 @@ int main() {
     rc |= test_next_run_daily();
     rc |= test_next_run_step();
     rc |= test_next_run_weekday_or_semantics();
+    rc |= test_day_of_week_ranges_with_seven();
+    rc |= test_numbers_must_be_whole();
+    rc |= test_leap_day_after_february();
     if (rc == 0) std::cout << "test_cron_schedule: all tests passed\n";
     return rc;
 }
