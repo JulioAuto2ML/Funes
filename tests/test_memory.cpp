@@ -5,6 +5,7 @@
 // embedder), dedup, forget, turns, backfill.
 
 #include "memory.h"
+#include "memory_provenance.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -668,9 +669,71 @@ int test_cron_sessions_and_cleanup() {
     return 0;
 }
 
+// 7.32.2: saying again a fact that was retired brings it back. Before, the
+// INSERT OR IGNORE found the retired row and returned its id — the person
+// said "Madrid" and recall kept answering "Lisbon".
+static MemoryStore::Memory row_of(MemoryStore& store, int64_t user, int64_t id) {
+    for (const auto& m : store.list(user, "", 100)) if (m.id == id) return m;
+    return {};
+}
+
+int test_restating_a_retired_fact_revives_it() {
+    FakeEmbedder emb;
+    MemoryStore store(temp_db("restate"), &emb);
+    const int64_t U = 1;
+    funes::Provenance email{"email", true};
+
+    const int64_t madrid = store.remember(U, "funes", "I live in Madrid", "user");
+    const int64_t lisbon = store.remember(U, "funes", "I live in Lisbon", "user");
+    CHECK(store.supersede(U, madrid, lisbon));
+    CHECK(row_of(store, U, madrid).superseded_by == lisbon);
+
+    // A page saying Madrid does not overrule what the person said last.
+    CHECK(store.remember(U, "funes", "I live in Madrid", "user", email) == madrid);
+    CHECK(row_of(store, U, madrid).superseded_by == lisbon);
+    CHECK(row_of(store, U, lisbon).superseded_by == 0);
+
+    // The person saying it does: Madrid is live and Lisbon is what it replaced.
+    CHECK(store.remember(U, "funes", "I live in Madrid", "user") == madrid);
+    CHECK(row_of(store, U, madrid).superseded_by == 0);
+    CHECK(row_of(store, U, lisbon).superseded_by == madrid);
+    auto hits = store.recall(U, "funes", "I live in", 5);
+    CHECK(!hits.empty());
+    for (const auto& m : hits) CHECK(m.id != lisbon);
+    CHECK(std::any_of(hits.begin(), hits.end(), [&](const auto& m) { return m.id == madrid; }));
+
+    // An extracted fact does not bring back a taught one a taught one retired.
+    const int64_t porto = store.remember(U, "funes", "I live in Porto", "user");
+    CHECK(store.supersede(U, madrid, porto));
+    CHECK(store.remember(U, "funes", "I live in Madrid", "extracted") == madrid);
+    CHECK(row_of(store, U, madrid).superseded_by == porto);
+
+    // Archived (uncited, or a handled log): stated again, it is back.
+    const int64_t cat = store.remember(U, "funes", "the cat is called Miso", "extracted");
+    CHECK(store.archive(U, cat));
+    CHECK(row_of(store, U, cat).archived);
+    CHECK(store.remember(U, "funes", "the cat is called Miso", "extracted") == cat);
+    CHECK(!row_of(store, U, cat).archived);
+
+    // A tainted row brought back by the person is the person's now.
+    const int64_t dog = store.remember(U, "funes", "the dog is called Tofu", "extracted", email);
+    CHECK(store.archive(U, dog));
+    CHECK(store.remember(U, "funes", "the dog is called Tofu", "user") == dog);
+    const auto d = row_of(store, U, dog);
+    CHECK(!d.archived && !d.tainted && d.source == "user");
+
+    // A tainted restatement does not revive an untainted row.
+    const int64_t fish = store.remember(U, "funes", "the fish is called Koi", "extracted");
+    CHECK(store.archive(U, fish));
+    CHECK(store.remember(U, "funes", "the fish is called Koi", "extracted", email) == fish);
+    CHECK(row_of(store, U, fish).archived);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_keyword_only();
+    rc |= test_restating_a_retired_fact_revives_it();
     rc |= test_semantic();
     rc |= test_similarity_alone_ranks();
     rc |= test_embedding_prefixes();

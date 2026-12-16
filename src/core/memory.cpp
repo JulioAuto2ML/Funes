@@ -522,11 +522,92 @@ int64_t MemoryStore::remember(int64_t user_id, const std::string& agent,
     int64_t id = sqlite3_last_insert_rowid(db_);
     if (sqlite3_changes(db_) == 0) {
         // Duplicate (user_id, agent, text): fetch this user's existing row.
-        Stmt s(db_, "SELECT id FROM memories WHERE user_id=? AND agent=? AND text=?");
-        s.bind_int64(1, user_id);
-        s.bind_text(2, agent);
-        s.bind_text(3, text);
-        if (s.step()) id = s.col_int64(0);
+        int64_t replaced_by = 0;
+        bool retired = false;
+        {
+            Stmt s(db_, "SELECT id, COALESCE(superseded_by, 0), archived "
+                        "FROM memories WHERE user_id=? AND agent=? AND text=?");
+            s.bind_int64(1, user_id);
+            s.bind_text(2, agent);
+            s.bind_text(3, text);
+            if (s.step()) {
+                id = s.col_int64(0);
+                replaced_by = s.col_int64(1);
+                retired = replaced_by != 0 || s.col_int64(2) != 0;
+            }
+        }
+        // 7.32.2: saying again what was retired brings it back. Before, the
+        // retired row's id came back and nothing changed — the person said
+        // "Madrid" again and recall went on answering "Lisbon". The same
+        // guards as supersede(), read the other way:
+        //   - a tainted restatement never revives an untainted row (a page
+        //     does not get to bring back what the person's side let go);
+        //   - a row another memory replaced comes back only if this
+        //     restatement could itself retire that replacement (untainted,
+        //     or the replacement tainted; `user` if the replacement is), and
+        //     then the replacement is what is retired, by the revived row.
+        // The revived row takes the stronger provenance: untainted if this
+        // statement is, `user` if this one is.
+        if (retired && id > 0) {
+            const bool new_user = source == "user";
+            const bool revive = [&] {
+                Stmt s(db_, R"sql(
+                    SELECT 1 FROM memories o
+                    WHERE o.id = ?1 AND (o.tainted = 1 OR ?2 = 0)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM memories r
+                          WHERE r.id = o.superseded_by AND r.user_id = o.user_id
+                            AND r.superseded_by IS NULL AND r.archived = 0
+                            AND NOT ((?2 = 0 OR r.tainted = 1)
+                                     AND (r.source <> 'user' OR ?3 = 1)))
+                )sql");
+                s.bind_int64(1, id);
+                s.bind_int64(2, prov.tainted ? 1 : 0);
+                s.bind_int64(3, new_user ? 1 : 0);
+                return s.step();
+            }();
+            if (revive) {
+                {
+                    Stmt s(db_, R"sql(
+                        UPDATE memories SET superseded_by = NULL, superseded_at = NULL,
+                            archived = 0,
+                            origin  = CASE WHEN tainted = 1 AND ?2 = 0 THEN ?3 ELSE origin END,
+                            tainted = CASE WHEN ?2 = 0 THEN 0 ELSE tainted END,
+                            source  = CASE WHEN ?4 = 1 THEN 'user' ELSE source END
+                        WHERE id = ?1
+                    )sql");
+                    s.bind_int64(1, id);
+                    s.bind_int64(2, prov.tainted ? 1 : 0);
+                    if (prov.origin.empty()) sqlite3_bind_null(s.p, 3);
+                    else                     s.bind_text(3, prov.origin);
+                    s.bind_int64(4, new_user ? 1 : 0);
+                    s.step();
+                }
+                if (replaced_by != 0) {
+                    Stmt s(db_, "UPDATE memories SET superseded_by = ?1, superseded_at = datetime('now') "
+                                "WHERE id = ?2 AND user_id = ?3 AND superseded_by IS NULL");
+                    s.bind_int64(1, id);
+                    s.bind_int64(2, replaced_by);
+                    s.bind_int64(3, user_id);
+                    s.step();
+                }
+                std::cerr << "[memory] #" << id << " stated again: back in recall"
+                          << (replaced_by ? ", #" + std::to_string(replaced_by) + " superseded by it" : "")
+                          << "\n";
+                if (have_vec) {
+                    bool has_vec = false;
+                    try {
+                        Stmt v(db_, "SELECT 1 FROM vec_memories WHERE memory_id = ?");
+                        v.bind_int64(1, id);
+                        has_vec = v.step();
+                    } catch (const std::exception&) {}
+                    if (!has_vec) {
+                        try { insert_vector(user_id, id, vec); }
+                        catch (const std::exception&) {}
+                    }
+                }
+            }
+        }
         return id;  // vector already present (or backfill will handle it)
     }
 

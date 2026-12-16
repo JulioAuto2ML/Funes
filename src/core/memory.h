@@ -116,6 +116,8 @@ public:
     // learned earlier than it is stored: an extracted fact carries the date of
     // the exchange it came from (7.27), not of the pass that read it. Empty =
     // now.
+    // The same text again returns the existing row's id; a retired one is
+    // brought back (7.32.2, see the comment in remember()).
     int64_t remember(int64_t user_id, const std::string& agent,
                      const std::string& text, const std::string& source,
                      const funes::Provenance& prov = {},

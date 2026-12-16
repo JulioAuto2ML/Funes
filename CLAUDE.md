@@ -433,7 +433,12 @@ calls `MemoryStore::supersede(older, newer)`: the older row gets
 `superseded_by` and leaves every recall path (semantic, keyword, FTS, link
 expansion, consolidation) but stays in the table; `unsupersede` /
 `POST /api/memories/<id>/restore` undoes it. Its guards live in the UPDATE:
-tainted never retires untainted, only `user` retires `user`. A new query over
+tainted never retires untainted, only `user` retires `user`. Stating a retired
+memory's exact text again brings it back (7.32.2, `remember`): un-archived,
+un-superseded, and its replacement superseded by it — only if the
+restatement could retire that replacement under the same guards, and never by
+a tainted restatement of an untainted row; the revived row takes the stronger
+provenance. A new query over
 `memories` that feeds recall must filter `superseded_by IS NULL AND archived = 0`.
 
 7.3 adds the two remaining memory-plan phases. `funes memory-migrate [--apply]`
