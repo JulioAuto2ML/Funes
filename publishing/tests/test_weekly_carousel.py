@@ -98,6 +98,16 @@ class CollectTests(unittest.TestCase):
         self.assertNotIn(date(2026, 11, 4), {s["day"] for s in stories})
         self.assertEqual(len(stories), 4)
 
+    def test_a_partial_send_counts(self):
+        # 7.32.2: an issue that reached most subscribers is in the week.
+        with TemporaryDirectory() as tmp:
+            w = Week(tmp, EN_WEEK)
+            (w.dir / "runs" / "ai-pulse" / "2026-11-04.json").write_text(
+                json.dumps({"status": "partial"}))
+            stories = wc.collect_week(w.dir, "ai-pulse", SUNDAY, per_issue=2)
+        self.assertIn(date(2026, 11, 4), {s["day"] for s in stories})
+        self.assertEqual(len(stories), 6)
+
     def test_only_the_six_days_before_the_sunday(self):
         with TemporaryDirectory() as tmp:
             w = Week(tmp, ["2026-11-01", "2026-10-30"] + EN_WEEK + ["2026-11-08"])
@@ -228,6 +238,33 @@ class MainTests(unittest.TestCase):
             calls.append(("PUT", url))
             return FakeResponse(201)
         return post, get, put
+
+    def test_a_run_waits_for_the_lock_and_posts_nothing(self):
+        # 7.32.2: the same lock post_tweet.py takes for that date, so a hand
+        # retry in the cron minute cannot read "nothing posted" and post twice.
+        calls = []
+        post, get, put = self.fake_linkedin(calls)
+        with TemporaryDirectory() as tmp, \
+                mock.patch.object(wc.requests, "post", side_effect=post), \
+                mock.patch.object(wc.pt.requests, "post", side_effect=post), \
+                mock.patch.object(wc.pt.requests, "get", side_effect=get), \
+                mock.patch.object(wc.requests, "get", side_effect=get), \
+                mock.patch.object(wc.requests, "put", side_effect=put):
+            Week(tmp, EN_WEEK)
+            (Path(tmp) / ".env").write_text("LI_ACCESS_TOKEN=t\n")
+            held = wc.pt.lock_posts(Path(tmp), "ai-pulse", SUNDAY, 0)
+            self.assertIsNotNone(held)
+            wait, wc.pt.LOCK_WAIT_SECONDS = wc.pt.LOCK_WAIT_SECONDS, 0
+            try:
+                rc, out = run(["--dir", tmp, "--date", "2026-11-08"])
+                self.assertEqual(rc, wc.pt.EXIT_BUSY)
+                self.assertIn("BUSY", out)
+                self.assertEqual(calls, [])
+                held.close()
+                rc, out = run(["--dir", tmp, "--date", "2026-11-08"])
+                self.assertEqual(rc, 0, out)
+            finally:
+                wc.pt.LOCK_WAIT_SECONDS = wait
 
     def test_posts_document_then_records_then_comments(self):
         calls = []

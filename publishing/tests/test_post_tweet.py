@@ -66,6 +66,14 @@ class TheRunRecordGate(unittest.TestCase):
             issue = pt.load_sent_issue(f.dir, "ai-pulse", DAY)
         self.assertEqual(len(issue["items"]), 2)
 
+    def test_a_partial_send_is_posted(self):
+        # 7.32.2, the owner's call: most subscribers have it and the retry
+        # sends the same issue to the rest, so LinkedIn gets it too.
+        with TemporaryDirectory() as tmp:
+            f = Fixture(tmp, status="partial")
+            issue = pt.load_sent_issue(f.dir, "ai-pulse", DAY)
+        self.assertEqual(len(issue["items"]), 2)
+
     def test_no_run_record_refuses(self):
         # The case that used to post yesterday's items: nothing ran today.
         with TemporaryDirectory() as tmp:

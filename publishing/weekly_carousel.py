@@ -16,8 +16,14 @@ issue's items in the order they should appear, so "the most important of the
 week" is the first --per-issue items (default 2) of each issue sent in the six
 days before the Sunday. No model call: picking again would be a second opinion
 on a question already answered, and one more thing that can fail on a Sunday
-nobody is watching. An issue whose run record does not say "sent" contributes
-nothing, for the same reason post_tweet.py refuses to post from one.
+nobody is watching. An issue whose run record does not say "sent" (or, since
+7.32.2, "partial") contributes nothing, for the same reason post_tweet.py
+refuses to post from one.
+
+**One run at a time** (7.32.2): from reading the carousel record to writing it
+a run holds posted/<publication>/<sunday>.lock, post_tweet.py's lock for that
+date, so a hand-run retry in the cron minute cannot read "nothing posted" and
+post a second carousel.
 
 **A carousel is posted at most once.** The post id goes to
 <dir>/carousels/<publication>/<date>.json the moment LinkedIn returns it; a
@@ -32,6 +38,8 @@ Exit codes:
     1  usage/input error, or LinkedIn refused the document or the post
     3  refused: fewer than MIN_STORIES stories in the week
     4  posted, but the sources comment could not be added (re-run to finish)
+    5  uncertain: the post may be on LinkedIn (see post_tweet.py)
+    6  busy: another run held this Sunday's lock; nothing was posted
 """
 
 import json
@@ -446,6 +454,20 @@ def main_with_args(args):
         print("[DRY RUN] nothing was posted.")
         return 0
 
+    lock = pt.lock_posts(work_dir, publication, sunday, pt.LOCK_WAIT_SECONDS)
+    if lock is None:
+        print(f"BUSY: another run has held {publication} {sunday.isoformat()}'s posts "
+              f"for {pt.LOCK_WAIT_SECONDS}s. Nothing was posted.")
+        return pt.EXIT_BUSY
+    try:
+        return _post_carousel(work_dir, publication, sunday, issue, stories, text,
+                              comment, pdf, language, force)
+    finally:
+        lock.close()
+
+
+def _post_carousel(work_dir, publication, sunday, issue, stories, text, comment, pdf,
+                   language, force):
     rec_path = record_path(work_dir, publication, sunday)
     try:
         record = load_record(rec_path)

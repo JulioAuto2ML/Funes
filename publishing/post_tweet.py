@@ -21,7 +21,9 @@ Now the issue JSON is the source of truth and the .txt is a generated artifact,
 so the URL this posts is the one the harvester fetched and the publisher
 link-checked, not one re-parsed out of prose.
 
-**It refuses to post when the day's run says nothing was sent.** Cron fires ten
+**It refuses to post when the day's run says nothing was sent.** (A partial
+send — some subscribers have it, a retry will reach the rest — counts as sent
+since 7.32.2.) Cron fires ten
 times a day whether or not the morning's newsletter succeeded. Without this
 check, a blocked run left yesterday's posts file in place and cron cheerfully
 published from it — the asymmetry that made a silent failure into ten public
@@ -73,6 +75,9 @@ EXIT_COMMENT_FAILED = 4
 # The post request failed after it may have reached LinkedIn: the post may be
 # public. The slot is recorded as uncertain and never posted again without
 # --force — a person looks at the profile first (the token cannot read posts).
+# A run record whose issue went out (7.32.2: a partial send did).
+SENT_STATUSES = ("sent", "partial")
+
 EXIT_UNCERTAIN = 5
 EXIT_BUSY = 6
 # How long a run waits for another run on the same issue before giving up. A
@@ -107,7 +112,10 @@ def load_sent_issue(work_dir: Path, publication: str, target_date: date) -> dict
 
     record = json.loads(run_path.read_text(encoding="utf-8"))
     status = record.get("status")
-    if status != "sent":
+    # 7.32.2: "partial" too — the issue went out, to most subscribers, and
+    # the owner wants it on LinkedIn like a full send; the retry that reaches
+    # the rest sends the same issue (runs/<publication>/<date>.sent).
+    if status not in SENT_STATUSES:
         raise RuntimeError(
             f"{publication} {day} has status '{status}'"
             + (f" ({record['reason']})" if record.get("reason") else "")

@@ -10,7 +10,7 @@ decides whether mail goes out.
 |---|---|
 | `publish_issue.py` | The current path. Renders a publication's artifacts from its issue JSON, re-checks every link, sends, writes the run record. Invoked by the `publish_issue` tool. |
 | `send_newsletter.py` | Gmail SMTP. Takes `--subject` and `--recipients` from the publication config. |
-| `post_tweet.py` | One LinkedIn post per invocation, from the issue JSON — and only if the day's run record says the issue was sent. The post is the text and image; the source link goes in the **first comment**, a second API call (see below). |
+| `post_tweet.py` | One LinkedIn post per invocation, from the issue JSON — and only if the day's run record says the issue was sent (or `partial`, 7.32.2). The post is the text and image; the source link goes in the **first comment**, a second API call (see below). |
 | `generate_images.py` | One LinkedIn illustration per item, from each item's `image_prompt`, through a running ComfyUI (Qwen Image 2.1). Writes `images/<pub>/<date>/<n>.png`. |
 | `run_images.sh` | The cron entry for the above: lends the GPU from the LLM for a window and always gives it back (EXIT trap). Does nothing, GPU untouched, if there is nothing to render. While the model is away, `data/llm_maintenance.json` says until when, and Funes answers "back in N minutes" instead of failing (`src/core/llm_maintenance.h`). |
 | `archive_newsletter.py` | Weekly (Sunday 04:00): everything dated more than 30 days ago — issues, runs, harvests, prompts, HTML, posts, carousels, images — into `archive/<YYYY-MM>.tar`; an original is deleted only once the tar holds it. `--dry-run` lists; restore with `tar -xf archive/2026-10.tar -C data/newsletter <path>`. |
@@ -58,8 +58,11 @@ Exit codes are the interface a caller branches on. `publish_issue.py`: `0` sent
 (with `--send`) to every subscriber, `1` bad input or a send that reached nobody,
 `2` broken links and nothing sent, `3` partial, `4` another run holds the issue,
 `5` the record already says sent. `post_tweet.py`: `3` means it refused because
-the day's issue did not go out (a `partial` issue included), `6` another run
-held the day's posts too long.
+the day's issue did not go out, `6` another run held the day's posts too long.
+A `partial` issue *is* posted, and is in the Sunday carousel (7.32.2, the
+owner's call): most subscribers have it and the retry sends the same issue to
+the rest. `weekly_carousel.py` takes `post_tweet.py`'s lock for its Sunday
+(`6` busy as well).
 
 **A send is per address, and remembered** (7.32.1). `send_newsletter.py` keeps
 going past a refused address, reconnects once on a dropped connection, stops on
