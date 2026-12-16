@@ -193,6 +193,12 @@ int test_jid_mapping() {
     auto who = users.resolve_jid(jid);
     CHECK(who.has_value());
     CHECK(who->id == id);
+    // 7.32.2: with the account's language — the WhatsApp path read every
+    // column but `locale`, so read_user filled in "en" and the
+    // autoresponder answered a Spanish speaker in English.
+    CHECK(who->locale == "en");
+    CHECK(users.set_locale(id, "es"));
+    CHECK(users.resolve_jid(jid)->locale == "es");
 
     // Remapping the same jid moves it rather than creating a second row.
     int64_t other = users.create_user("henry", "pw", "Henry", "member");

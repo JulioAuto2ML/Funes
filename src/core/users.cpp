@@ -562,8 +562,10 @@ bool UserStore::map_jid(const std::string& chat_jid, int64_t user_id) {
 std::optional<UserStore::User> UserStore::resolve_jid(const std::string& chat_jid) {
     if (chat_jid.empty()) return std::nullopt;
     std::lock_guard<std::mutex> lock(mu_);
+    // u.locale too (7.32.2): without it read_user filled in "en", and every
+    // WhatsApp reply was in English whatever the account's language.
     Stmt s(db_, "SELECT u.id, u.username, u.display_name, u.role, u.permissions, "
-                "u.created_at FROM jid_users j JOIN users u ON u.id = j.user_id "
+                "u.created_at, u.locale FROM jid_users j JOIN users u ON u.id = j.user_id "
                 "WHERE j.chat_jid = ? AND u.role != 'system'");
     s.bind_text(1, chat_jid);
     if (!s.step()) return std::nullopt;
