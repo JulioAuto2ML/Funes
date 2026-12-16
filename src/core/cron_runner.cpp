@@ -222,7 +222,8 @@ std::pair<bool, std::string> execute_and_record(const MemoryStore::CronJob& job,
                                                 const AgentDefaults& defaults,
                                                 const std::string& workspace_dir,
                                                 const FindAgentFn& find_agent,
-                                                const FindPermissionsFn& find_permissions) {
+                                                const FindPermissionsFn& find_permissions,
+                                                bool scheduled) {
     bool ok = false;
     std::string output;
     try {
@@ -249,7 +250,7 @@ std::pair<bool, std::string> execute_and_record(const MemoryStore::CronJob& job,
         output += "\n[failed to compute next run: " + std::string(e.what()) + "]";
     }
 
-    memory.record_cron_job_run(job.id, ok, output, static_cast<int64_t>(next));
+    memory.record_cron_job_run(job.id, ok, output, static_cast<int64_t>(next), scheduled);
     memory.mark_cron_job_running(job.id, false);
     return {ok, output};
 }
@@ -279,7 +280,7 @@ void start_cron_runner(MemoryStore& memory, ToolRegistry& tools,
                         std::thread([&memory, &tools, defaults, workspace_dir, find_agent,
                                      find_permissions, job] {
                             execute_and_record(job, tools, memory, defaults, workspace_dir,
-                                               find_agent, find_permissions);
+                                               find_agent, find_permissions, /*scheduled=*/true);
                         }).detach();
                     } catch (...) {
                         memory.mark_cron_job_running(job.id, false);   // never started
@@ -311,8 +312,10 @@ std::pair<bool, std::string> run_cron_job_now(MemoryStore& memory, ToolRegistry&
     if (!memory.claim_cron_job(job_id))
         return {false, "Job #" + std::to_string(job_id) + " is already running; it was not "
                        "started again. Wait for it to finish (list_jobs shows its last run)."};
+    // Out of band: a one-shot run here is done only if it succeeds, and a
+    // failure does not count against its scheduled attempts (7.32.2).
     return execute_and_record(*job, tools, memory, defaults, workspace_dir,
-                              find_agent, find_permissions);
+                              find_agent, find_permissions, /*scheduled=*/false);
 }
 
 } // namespace funes::cron

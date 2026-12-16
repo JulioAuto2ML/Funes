@@ -549,10 +549,14 @@ public:
         std::vector<std::string> require_tools;
         // A single run (7.22): a reminder for a date is a cron expression that
         // matches once a year, and "0 9 23 12 *" fired again every December.
-        // After its run, ok or not, done_at is set and it is never due again;
-        // the row stays, so the run is still on record.
+        // After a successful run done_at is set and it is never due again;
+        // the row stays, so the run is still on record. A failed scheduled
+        // run is counted in once_failures and the job stays due at the next
+        // match, until MAX_ONCE_ATTEMPTS failures make it done (7.32.2 —
+        // before, a reminder whose send failed was consumed all the same).
         bool        once = false;
         int64_t     done_at = 0;
+        int64_t     once_failures = 0;
     };
 
     // Returns the new job's id.
@@ -593,8 +597,11 @@ public:
     int clear_stale_cron_runs();
 
     // Records the outcome of a run and advances next_run_at for the next tick.
+    // `scheduled` = false for a run_job_now run: a one-shot is still done if
+    // it succeeds, but its failure is not counted against MAX_ONCE_ATTEMPTS.
+    static constexpr int MAX_ONCE_ATTEMPTS = 3;
     void record_cron_job_run(int64_t id, bool ok, const std::string& output_preview,
-                             int64_t next_run_at);
+                             int64_t next_run_at, bool scheduled = true);
 
 private:
     sqlite3*         db_ = nullptr;

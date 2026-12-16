@@ -575,6 +575,81 @@ int test_one_shot_jobs_run_once() {
     return 0;
 }
 
+// 7.32.2: a one-shot that failed is not done. It runs again at the next
+// match, up to MAX_ONCE_ATTEMPTS scheduled failures, and then is done with the
+// reason on record; a run_job_now that fails neither consumes it nor counts.
+int test_a_failed_one_shot_is_retried_then_given_up() {
+    fs::path db = fs::temp_directory_path() / "funes_test_cron_once_fail.db";
+    fs::remove(db);
+    MemoryStore memory(db.string(), nullptr);
+    MemoryStore::CronJob job;
+    job.name = "reminder"; job.kind = "agent"; job.agent = "funes"; job.task = "x";
+    job.schedule = "0 10 21 11 *"; job.user_id = 1; job.next_run_at = 1000; job.once = true;
+    const int64_t id = memory.create_cron_job(job);
+
+    memory.record_cron_job_run(id, false, "bridge down", 2000);
+    auto j = memory.get_cron_job(-1, id);
+    CHECK(j->done_at == 0 && j->once_failures == 1);
+    CHECK(j->last_output.find("attempt 1 of 3") != std::string::npos);
+    CHECK(memory.due_cron_jobs(2000).size() == 1);
+
+    // Out of band (run_job_now): not consumed, not counted.
+    memory.record_cron_job_run(id, false, "still down", 2000, /*scheduled=*/false);
+    j = memory.get_cron_job(-1, id);
+    CHECK(j->done_at == 0 && j->once_failures == 1);
+
+    memory.record_cron_job_run(id, false, "bridge down", 3000);
+    memory.record_cron_job_run(id, false, "bridge down", 4000);
+    j = memory.get_cron_job(-1, id);
+    CHECK(j->done_at > 0 && j->once_failures == 3);
+    CHECK(j->last_status == "error");
+    CHECK(j->last_output.find("gave up after 3") != std::string::npos);
+    CHECK(memory.due_cron_jobs(10000).empty());
+
+    // A success is done at once, failures or not.
+    job.name = "second";
+    const int64_t id2 = memory.create_cron_job(job);
+    memory.record_cron_job_run(id2, false, "x", 2000);
+    memory.record_cron_job_run(id2, true, "sent", 3000);
+    j = memory.get_cron_job(-1, id2);
+    CHECK(j->done_at > 0 && j->last_status == "ok");
+    return 0;
+}
+
+int test_run_job_now_does_not_consume_a_one_shot_that_failed() {
+    fs::path db = fs::temp_directory_path() / "funes_test_cron_once_now.db";
+    fs::remove(db);
+    MemoryStore memory(db.string(), nullptr);
+    AgentDefaults defaults;
+    fs::path workspace = fs::temp_directory_path() / "funes_test_cron_ws_once";
+    fs::create_directories(workspace);
+    ToolRegistry reg;
+    register_cron_tool(reg, memory, defaults, workspace.string(), find_agent);
+    ToolContext ctx{"operator", "s1"};
+
+    setenv("FUNES_ALLOW_SHELL", "1", 1);
+    auto scheduled = reg.call("schedule_job",
+        {{"name", "once-noop"}, {"schedule", "0 0 1 1 *"}, {"kind", "shell"},
+         {"command", "true"}, {"once", true}}, ctx);
+    CHECK(!scheduled.error);
+    const int64_t id = std::stoll(scheduled.text.substr(scheduled.text.find('#') + 1));
+
+    unsetenv("FUNES_ALLOW_SHELL");                // the run fails: shell is off
+    auto ran = reg.call("run_job_now", {{"id", id}}, ctx);
+    (void)ran;
+    auto j = memory.get_cron_job(-1, id);
+    CHECK(j->last_status == "error");
+    CHECK(j->done_at == 0 && j->once_failures == 0);
+
+    setenv("FUNES_ALLOW_SHELL", "1", 1);
+    ran = reg.call("run_job_now", {{"id", id}}, ctx);
+    CHECK(!ran.error);
+    j = memory.get_cron_job(-1, id);
+    CHECK(j->last_status == "ok" && j->done_at > 0);
+    unsetenv("FUNES_ALLOW_SHELL");
+    return 0;
+}
+
 // 7.27.1: the list fits in one tool result. On yoda nine jobs made 2 KB+, the
 // model paged a preview and invented a job ("#11, 'Recordatorio Relvar'").
 int test_list_jobs_is_one_short_line_per_job() {
@@ -628,6 +703,8 @@ int main() {
     rc |= test_jobs_declare_required_tools();
     rc |= test_cancel_job_needs_the_jobs_name();
     rc |= test_one_shot_jobs_run_once();
+    rc |= test_a_failed_one_shot_is_retried_then_given_up();
+    rc |= test_run_job_now_does_not_consume_a_one_shot_that_failed();
     rc |= test_list_jobs_is_one_short_line_per_job();
     if (rc == 0) std::cout << "test_cron_tool: all tests passed\n";
     return rc;

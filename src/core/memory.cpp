@@ -164,6 +164,8 @@ void MemoryStore::migrate() {
     add_column_if_missing(db_, "cron_jobs", "require_tools", "TEXT NOT NULL DEFAULT ''");
     add_column_if_missing(db_, "cron_jobs", "once",    "INTEGER NOT NULL DEFAULT 0");
     add_column_if_missing(db_, "cron_jobs", "done_at", "INTEGER NOT NULL DEFAULT 0");
+    // 7.32.2: failed scheduled runs of a one-shot, so it can retry, boundedly.
+    add_column_if_missing(db_, "cron_jobs", "once_failures", "INTEGER NOT NULL DEFAULT 0");
 
     // The pre-4.0 unique constraint was UNIQUE(agent, text), which would make
     // one user storing a fact block every other user from storing it — and
@@ -1988,6 +1990,7 @@ MemoryStore::CronJob cron_job_from_row(Stmt& s) {
     }
     job.once    = s.col_int64(16) != 0;
     job.done_at = s.col_int64(17);
+    job.once_failures = s.col_int64(18);
     return job;
 }
 
@@ -1997,7 +2000,7 @@ MemoryStore::CronJob cron_job_from_row(Stmt& s) {
 constexpr const char* kCronJobColumns =
     "id, name, kind, agent, task, command, schedule, running, "
     "next_run_at, last_run_at, last_status, last_output, user_id, "
-    "script, script_args, require_tools, once, done_at";
+    "script, script_args, require_tools, once, done_at, once_failures";
 
 } // namespace
 
@@ -2113,20 +2116,36 @@ int MemoryStore::clear_stale_cron_runs() {
 }
 
 void MemoryStore::record_cron_job_run(int64_t id, bool ok, const std::string& output_preview,
-                                      int64_t next_run_at) {
+                                      int64_t next_run_at, bool scheduled) {
     std::lock_guard<std::mutex> lock(mu_);
+    // A one-shot is done when it succeeds, or when a scheduled failure is its
+    // MAX_ONCE_ATTEMPTS-th (7.32.2); until then it stays due at the next
+    // match. The note on the output says which, so list_jobs and the
+    // incident evidence carry it.
     Stmt s(db_, R"sql(
         UPDATE cron_jobs SET
             last_run_at = strftime('%s','now'),
-            last_status = ?,
-            last_output = ?,
-            next_run_at = ?,
-            done_at = CASE WHEN once = 1 THEN strftime('%s','now') ELSE done_at END
-        WHERE id = ?
+            last_status = ?1,
+            last_output = ?2 || CASE
+                WHEN once = 0 OR ?5 = 1 OR ?6 = 0 THEN ''
+                WHEN once_failures + 1 >= ?4 THEN
+                    char(10) || '[one-shot job: gave up after ' || ?4 || ' failed attempts]'
+                ELSE char(10) || '[one-shot job: attempt ' || (once_failures + 1) || ' of ' || ?4 ||
+                     ' failed; it runs again at the next match]' END,
+            next_run_at = ?3,
+            done_at = CASE
+                WHEN once = 1 AND (?5 = 1 OR (?6 = 1 AND once_failures + 1 >= ?4))
+                    THEN strftime('%s','now') ELSE done_at END,
+            once_failures = CASE WHEN once = 1 AND ?5 = 0 AND ?6 = 1
+                                 THEN once_failures + 1 ELSE once_failures END
+        WHERE id = ?7
     )sql");
     s.bind_text(1, ok ? "ok" : "error");
     s.bind_text(2, output_preview);
     s.bind_int64(3, next_run_at);
-    s.bind_int64(4, id);
+    s.bind_int64(4, MAX_ONCE_ATTEMPTS);
+    s.bind_int64(5, ok ? 1 : 0);
+    s.bind_int64(6, scheduled ? 1 : 0);
+    s.bind_int64(7, id);
     s.step();
 }
