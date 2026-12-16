@@ -221,6 +221,119 @@ class GuardianTest(unittest.TestCase):
         self.assertEqual((self.root / "bin" / "funes").read_bytes(), b"old binary")
         self.assertIn(["git", "reset", "--hard", "aaa111"], self.fake.commands)
 
+    # ── 7.32.2: an undo that would throw away a newer deploy ────────────────
+
+    def deployer(self, heads):
+        """A guardian whose `git pull` moves HEAD through `heads`."""
+        (self.root / "bin").mkdir(exist_ok=True)
+        (self.root / "bin" / "funes").write_bytes(b"binary 0")
+        it = iter(heads)
+
+        def run(argv, cwd=None, timeout=None):
+            if argv[:2] == ["git", "pull"]:
+                self.fake.git_head = next(it)
+            if argv[:2] == ["cmake", "--build"]:
+                (self.root / "bin" / "funes").write_bytes(self.fake.git_head.encode())
+            return Fake.run(self.fake, argv, cwd, timeout)
+        self.fake.run = run
+        return self.guardian()
+
+    def resets(self):
+        return [c for c in self.fake.commands if c[:3] == ["git", "reset", "--hard"]]
+
+    def test_undoing_a_deploy_with_a_newer_one_live_is_refused(self):
+        g = self.deployer(["bbb222", "ccc333"])
+        a = g.deploy()
+        b = g.deploy()
+        self.assertEqual(g.load(a)["new_head"], "bbb222")
+        ok, msg = g.undo(a, by="julio")
+        self.assertFalse(ok)
+        self.assertIn(f"#{b}", msg)
+        self.assertEqual(g.load(a)["state"], "applied")
+        self.assertEqual(self.resets(), [])
+        self.assertEqual((self.root / "bin" / "funes").read_bytes(), b"ccc333")
+        # Undoing the newest first is fine, and then the older one is too.
+        self.assertTrue(g.undo(b)[0])
+        self.fake.git_head = "bbb222"          # what the reset did
+        self.assertTrue(g.undo(a)[0])
+
+    def test_undoing_a_deploy_after_head_moved_is_refused_unless_forced(self):
+        g = self.deployer(["bbb222"])
+        a = g.deploy()
+        self.fake.git_head = "ddd444"          # someone pulled by hand
+        ok, msg = g.undo(a, by="julio")
+        self.assertFalse(ok)
+        self.assertIn("ddd444"[:7], msg)
+        self.assertEqual(self.resets(), [])
+        ok, msg = g.undo(a, by="julio", force=True)
+        self.assertTrue(ok, msg)
+        self.assertIn(["git", "reset", "--hard", "aaa111"], self.resets())
+
+    def test_a_deploy_recorded_before_new_head_is_checked_by_its_reason(self):
+        g = self.deployer(["bbb222"])
+        a = g.deploy()
+        t = g.load(a)
+        del t["new_head"]                      # a 7.32.1 record: "deploy aaa111→bbb222"
+        g.save(t)
+        self.fake.git_head = "eee555"
+        self.assertFalse(g.undo(a)[0])
+        self.fake.git_head = "bbb2229999"
+        self.assertTrue(g.undo(a)[0])
+
+    def test_deshacer_over_whatsapp_never_forces(self):
+        g = self.deployer(["bbb222", "ccc333"])
+        a = g.deploy()
+        g.deploy()
+        store = self.root / "messages.db"
+        con = sqlite3.connect(store)
+        con.execute("CREATE TABLE messages (id TEXT, chat_jid TEXT, content TEXT, timestamp TIMESTAMP, "
+                    "is_from_me BOOLEAN)")
+        con.execute("INSERT INTO messages VALUES ('m0', '111@lid', 'hola', '2099-01-01 09:00:00-03:00', 0)")
+        con.commit()
+        g.poll_whatsapp(store)                 # first run starts from now
+        con.execute("INSERT INTO messages VALUES ('m1', '111@lid', ?, '2099-01-01 10:00:00-03:00', 0)",
+                    (f"deshacer {a}",))
+        con.commit()
+        con.close()
+        g.poll_whatsapp(store)
+        self.assertEqual(g.load(a)["state"], "applied")
+        reply = [t for j, t in self.fake.sent if j == "111@lid" and "No deshice" in t]
+        self.assertEqual(len(reply), 1)
+        self.assertEqual(self.resets(), [])
+
+    def test_the_watch_does_not_overwrite_an_undo_made_meanwhile(self):
+        n = self.g.begin("x", "funes:create_agent", ["agents/researcher.yaml"])
+        self.g.applied(n, confirm_after=600)
+        other = self.guardian()                # another process: "deshacer N"
+
+        def health(t):
+            other.undo(n, by="julio")
+            return "Funes no responde"
+        self.g.health = health
+        self.fake.now += 60
+        self.g.watch()
+        self.assertEqual(self.g.load(n)["state"], "undone")
+        self.assertEqual(self.g.load(n)["undone_by"], "julio")
+
+    def test_a_bad_snapshot_member_is_refused_before_anything_is_deleted(self):
+        import tarfile
+        target = self.root / "agents" / "researcher.yaml"
+        n = self.g.begin("x", "cli", ["agents/researcher.yaml"])
+        target.write_text("changed")
+        self.g.applied(n)
+        # A snapshot holding a link where the file was (tampered, or a bug).
+        snap = self.g.snaps / f"{n}.tar"
+        snap.unlink()
+        with tarfile.open(snap, "w") as tar:
+            m = tarfile.TarInfo("agents/researcher.yaml")
+            m.type = tarfile.SYMTYPE
+            m.linkname = "/etc/passwd"
+            tar.addfile(m)
+        ok, msg = self.g.undo(n)
+        self.assertFalse(ok)
+        self.assertIn("refusing member", msg)
+        self.assertEqual(target.read_text(), "changed")    # not deleted first
+
     def test_deploy_with_nothing_new_is_not_a_change(self):
         n = self.g.deploy()
         self.assertIsNone(n)

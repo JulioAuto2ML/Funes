@@ -27,7 +27,7 @@ Runbooks (H2) will be the next.
 Usage:
   funes_guardian.py begin --reason R --actor A --path P [--path …] [--restart UNIT …]
   funes_guardian.py applied N [--confirm-after SECONDS]
-  funes_guardian.py undo N [--by WHO]
+  funes_guardian.py undo N [--by WHO] [--force]
   funes_guardian.py list
   funes_guardian.py watch                  # the timer: verify, auto-undo, WhatsApp
   funes_guardian.py deploy [--confirm-after SECONDS]
@@ -190,20 +190,25 @@ class Guardian:
         snap = self.snaps / f"{t['id']}.tar"
         with tarfile.open(snap) as tar:
             members = tar.getmembers()
+            # Every member is judged before anything is deleted (7.32.2):
+            # a refused one used to be found only after its path was gone.
+            plan = []
             for r in t["paths"]:
+                mine = ([] if r in t["absent"] else
+                        [m for m in members if m.name == r or m.name.startswith(r + "/")])
+                for m in mine:
+                    if m.issym() or m.islnk() or m.name.startswith("/") or ".." in Path(m.name).parts:
+                        raise GuardianError(f"snapshot #{t['id']}: refusing member {m.name}")
+                plan.append((r, mine))
+            kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+            for r, mine in plan:
                 target = self.root / r
                 if target.is_dir() and not target.is_symlink():
                     shutil.rmtree(target)
                 elif target.exists() or target.is_symlink():
                     target.unlink()
-                if r in t["absent"]:
-                    continue
-                mine = [m for m in members if m.name == r or m.name.startswith(r + "/")]
-                for m in mine:
-                    if m.issym() or m.islnk() or m.name.startswith("/") or ".." in Path(m.name).parts:
-                        raise GuardianError(f"snapshot #{t['id']}: refusing member {m.name}")
-                kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-                tar.extractall(self.root, members=mine, **kwargs)
+                if mine:
+                    tar.extractall(self.root, members=mine, **kwargs)
 
     def restart_units(self, units):
         for unit in units:
@@ -218,13 +223,49 @@ class Guardian:
             if rc != 0:
                 log(f"restart {unit} failed: {out.strip()[:200]}")
 
-    def undo(self, n: int, by: str = "", reason: str = ""):
+    def deploy_head(self, t: dict) -> str:
+        """The commit a deploy left HEAD at. Recorded since 7.32.2; before
+        that only in the reason, "deploy aaaaaaa→bbbbbbb" (a short hash)."""
+        if t.get("new_head"):
+            return t["new_head"]
+        m = re.match(r"deploy \w+→(\w+)$", t.get("reason", ""))
+        return m.group(1) if m else ""
+
+    def stale_deploy(self, t: dict) -> str:
+        """Why undoing deploy `t` would throw away more than `t`, or "".
+
+        Undoing a deploy is `git reset --hard` to the commit before it. With a
+        newer deploy live, or HEAD moved since (a pull by hand), that reset
+        drops everything after — "deshacer 3" a week later used to reset
+        weeks of work (7.32.2)."""
+        newer = [x for x in self.all() if x["id"] > t["id"] and x.get("git_head")
+                 and x["state"] in ("open", "applied", "confirmed")]
+        if newer:
+            return (f"después vino el deploy #{newer[-1]['id']} ({newer[-1]['reason']}); "
+                    f"deshacé ese primero")
+        want = self.deploy_head(t)
+        rc, head = self.run(["git", "rev-parse", "HEAD"], cwd=str(self.root), timeout=30)
+        head = head.strip()
+        if rc != 0 or not want or not head.startswith(want):
+            return (f"el código ya no está en lo que dejó ese deploy "
+                    f"({want[:7] or '?'}; ahora {head[:7] or '?'})")
+        return ""
+
+    def undo(self, n: int, by: str = "", reason: str = "", force: bool = False):
+        """`force` only from the CLI (`undo N --force`): "deshacer N" on
+        WhatsApp or in the chat never passes it."""
         with self.locked():
             t = self.load(n)
             if not t:
                 return False, f"No hay un cambio #{n}."
             if t["state"] == "undone":
                 return False, f"El cambio #{n} ({t['reason']}) ya estaba deshecho."
+            if t.get("git_head") and not force:
+                why = self.stale_deploy(t)
+                if why:
+                    log(f"#{n} undo refused: {why}")
+                    return False, (f"No deshice el cambio #{n} ({t['reason']}): {why}. "
+                                   f"Desde la terminal: funes_guardian.py undo {n} --force.")
             try:
                 self.restore(t)
                 if t.get("git_head"):
@@ -276,35 +317,43 @@ class Guardian:
 
     def watch(self):
         now = int(self.now())
-        for t in self.all():
-            if t["state"] == "open" and now - t["created_at"] > ABANDON_AFTER:
+        for seen in self.all():
+            n = seen["id"]
+            if seen["state"] == "open" and now - seen["created_at"] > ABANDON_AFTER:
                 with self.locked():
-                    t["state"] = "abandoned"
-                    self.save(t)
-                log(f"#{t['id']} abandoned: begun, never applied")
-            elif t["state"] == "applied":
-                why = self.health(t)
-                if why:
-                    t["failures"] = t.get("failures", 0) + 1
-                    t["last_failure"] = why
-                    with self.locked():
+                    t = self.load(n)            # as it is now, not as listed
+                    if t and t["state"] == "open":
+                        t["state"] = "abandoned"
                         self.save(t)
-                    log(f"#{t['id']} check failed ({t['failures']}/{FAILURES_TO_UNDO}): {why}")
-                    if t["failures"] >= FAILURES_TO_UNDO:
-                        ok, msg = self.undo(t["id"], by="guardian", reason=why)
-                        self.notify(f"Deshice solo el cambio #{t['id']} ({t['reason']}) porque {why}.\n{msg}"
-                                    if ok else msg)
-                else:
-                    if t.get("failures"):
+                        log(f"#{n} abandoned: begun, never applied")
+            elif seen["state"] == "applied":
+                why = self.health(seen)
+                # Re-read under the lock before writing (7.32.2): a "deshacer N"
+                # from WhatsApp or the CLI may have undone it while the health
+                # check ran, and saving the copy listed above put it back to
+                # "applied".
+                with self.locked():
+                    t = self.load(n)
+                    if not t or t["state"] != "applied":
+                        continue
+                    if why:
+                        t["failures"] = t.get("failures", 0) + 1
+                        t["last_failure"] = why
+                        self.save(t)
+                    elif t.get("failures"):
                         t["failures"] = 0
-                        with self.locked():
-                            self.save(t)
-                    if now >= t["applied_at"] + t["confirm_after"]:
-                        with self.locked():
-                            t["state"] = "confirmed"
-                            t["confirmed_at"] = now
-                            self.save(t)
-                        log(f"#{t['id']} confirmed")
+                        self.save(t)
+                    if not why and now >= t["applied_at"] + t["confirm_after"]:
+                        t["state"] = "confirmed"
+                        t["confirmed_at"] = now
+                        self.save(t)
+                        log(f"#{n} confirmed")
+                if why:
+                    log(f"#{n} check failed ({t['failures']}/{FAILURES_TO_UNDO}): {why}")
+                    if t["failures"] >= FAILURES_TO_UNDO:
+                        ok, msg = self.undo(n, by="guardian", reason=why)
+                        self.notify(f"Deshice solo el cambio #{n} ({t['reason']}) porque {why}.\n{msg}"
+                                    if ok else msg)
         self.prune(now)
 
     def prune(self, now: int):
@@ -376,6 +425,10 @@ class Guardian:
             return None
         rc, out = self.run(["cmake", "--build", "build", f"-j{os.cpu_count() or 2}"],
                            cwd=str(self.root), timeout=3600)
+        with self.locked():
+            t = self.load(n)
+            t["new_head"] = new
+            self.save(t)
         if rc != 0:
             self.undo(n, by="deploy", reason="the build failed")
             raise GuardianError(f"build failed, back at {old[:7]}:\n{out.strip()[-800:]}")
@@ -383,6 +436,7 @@ class Guardian:
         with self.locked():
             t = self.load(n)
             t["reason"] = f"deploy {old[:7]}→{new[:7]}"
+            t["new_head"] = new
             self.save(t)
         self.applied(n, confirm_after)
         return n
@@ -463,6 +517,8 @@ def main(argv=None) -> int:
     u = sub.add_parser("undo")
     u.add_argument("id", type=int)
     u.add_argument("--by", default="cli")
+    u.add_argument("--force", action="store_true",
+                   help="undo a deploy even if a newer one is live or HEAD moved since")
     sub.add_parser("list")
     sub.add_parser("watch")
     d = sub.add_parser("deploy")
@@ -477,7 +533,7 @@ def main(argv=None) -> int:
             g.applied(args.id, args.confirm_after)
             print(json.dumps({"ok": True}))
         elif args.cmd == "undo":
-            ok, msg = g.undo(args.id, by=args.by)
+            ok, msg = g.undo(args.id, by=args.by, force=args.force)
             print(json.dumps({"ok": ok, "message": msg}, ensure_ascii=False))
             return 0 if ok else 1
         elif args.cmd == "list":
