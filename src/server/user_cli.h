@@ -8,7 +8,8 @@
 // credentials. That keeps the authenticated HTTP surface to one endpoint.
 //
 //   funes useradd <username> [--admin] [--name "Display Name"]
-//   funes userdel <username>
+//   funes userdel <username> [--purge [--apply]]
+//   funes user-purge <id> [--apply]          — the data of an account deleted earlier
 //   funes userlist
 //   funes passwd  <username>
 //   funes jid-map <chat_jid> <username>     — let a WhatsApp number act as a user
@@ -29,7 +30,9 @@ namespace funes {
 bool is_user_cli_command(int argc, char** argv);
 
 // Runs the subcommand. Returns the process exit code (0 on success).
-// `db_path` is the already-resolved memory database.
-int run_user_cli(int argc, char** argv, const std::string& db_path);
+// `db_path` is the already-resolved memory database; `workspace_dir` the
+// workspace root, which a purge removes <root>/<id>/ from.
+int run_user_cli(int argc, char** argv, const std::string& db_path,
+                 const std::string& workspace_dir);
 
 } // namespace funes

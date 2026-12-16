@@ -53,7 +53,9 @@ Create one from the web UI's first-run screen, or from the CLI:
 ./bin/funes useradd julio --admin
 ```
 
-Same binary, other subcommands: `userdel`, `userlist`, `passwd`, `perms`,
+Same binary, other subcommands: `userdel` (`--purge` to take the account's
+data too, 7.32.2), `user-purge <id>` (the data of an account deleted earlier;
+both dry runs unless `--apply`), `userlist`, `passwd`, `perms`,
 `locale`, `jid-map`, `jid-unmap`, `uid-map`, `uid-unmap`, the socket client
 `ask`, and the maintenance commands `cron-cleanup`,
 `cron-schedule` (change a job's schedule and its next run together),
@@ -123,7 +125,12 @@ retires the id (`retired_user_ids`; a new account's id is above every account,
 retired id and `user_id` any table still holds), so a newcomer never inherits
 a deleted account's rows; it removes the account's cron jobs and *keeps* its
 memories, turns and files, unreachable, listing what it kept. A cron job whose
-owner is missing anyway runs with `Permissions::none()`.
+owner is missing anyway runs with `Permissions::none()`. `userdel --purge` /
+`user-purge <id>` (7.32.2, `MemoryStore::purge_user`) delete them: every
+table with a `user_id`, the vectors through vec0 (never its shadow tables),
+FTS rows and `memory_links` through `memories`' triggers and cascade, and the
+workspace directory (a symlink there is refused) — only for a retired id, and
+the id stays retired.
 
 ## Architecture
 

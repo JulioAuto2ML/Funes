@@ -90,8 +90,11 @@ void add_column_if_missing(sqlite3* db, const char* table, const char* column,
 // proposals, the extraction queue, whatever a later version adds — found by
 // asking SQLite rather than listed, so a new per-user table is covered without
 // anyone remembering this function. Virtual tables are skipped: vec0 and FTS5
-// need modules this connection has not loaded (their shadow tables are
-// ordinary and are covered).
+// need modules this connection may not have loaded. Their shadow tables are
+// ordinary but carry no user_id column (vec0 keeps the partition key as
+// `partition00`), so the vectors are not counted here at all — until 7.32.2
+// this comment said they were. MemoryStore::purge_user counts and removes
+// them through the vec0 table (sqlite_util.h has the same function for it).
 std::vector<std::string> tables_with_user_id(sqlite3* db) {
     std::vector<std::string> names;
     {
@@ -446,6 +449,13 @@ std::vector<std::pair<std::string, int64_t>> UserStore::data_left_by(int64_t id)
         if (s.step() && s.col_int64(0) > 0) out.emplace_back(t, s.col_int64(0));
     }
     return out;
+}
+
+bool UserStore::is_retired(int64_t id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    Stmt s(db_, "SELECT 1 FROM retired_user_ids WHERE id = ?");
+    s.bind_int64(1, id);
+    return s.step();
 }
 
 std::vector<UserStore::User> UserStore::list_users() {

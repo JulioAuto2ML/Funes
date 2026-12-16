@@ -1587,6 +1587,102 @@ void MemoryStore::prune_turns(int64_t user_id, const std::string& session, int k
     s.step();
 }
 
+MemoryStore::PurgeReport MemoryStore::purge_user(int64_t user_id, bool apply) {
+    PurgeReport report;
+    std::lock_guard<std::mutex> lock(mu_);
+    exec_or_throw(db_, "BEGIN IMMEDIATE");
+    try {
+        auto has_table = [&](const char* name) {
+            Stmt s(db_, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+            s.bind_text(1, name);
+            return s.step();
+        };
+        // The guard is here, in the same transaction as the DELETEs, not only
+        // in the CLI: a live account's data is never this function's to take.
+        bool live = false, retired = false;
+        if (has_table("users")) {
+            Stmt s(db_, "SELECT 1 FROM users WHERE id = ?");
+            s.bind_int64(1, user_id);
+            live = s.step();
+        }
+        if (has_table("retired_user_ids")) {
+            Stmt s(db_, "SELECT 1 FROM retired_user_ids WHERE id = ?");
+            s.bind_int64(1, user_id);
+            retired = s.step();
+        }
+        // A dry run may count a live account (userdel --purge shows what
+        // would go before deleting anything); only the DELETEs need it gone.
+        if (apply && (live || !retired || user_id <= 0)) {
+            report.refused = live ? "id " + std::to_string(user_id) + " is a live account — delete it first (funes userdel)"
+                                  : "id " + std::to_string(user_id) + " is not a deleted account (not in retired_user_ids)";
+            exec_or_throw(db_, "ROLLBACK");
+            return report;
+        }
+
+        // Vectors first, while `memories` still says which are this account's
+        // — and by the partition key as well, so an orphan vector (a memory
+        // deleted around the index) goes too. Through vec0, one row at a
+        // time: its shadow tables pack many rows into one chunk.
+        std::set<int64_t> vec_ids;
+        if (dim_ != 0 && has_table("vec_memories_rowids")) {
+            {
+                Stmt s(db_, "SELECT memory_id FROM vec_memories WHERE user_id = ?");
+                s.bind_int64(1, user_id);
+                while (s.step()) vec_ids.insert(s.col_int64(0));
+            }
+            {
+                Stmt s(db_, "SELECT v.memory_id FROM vec_memories v "
+                            "JOIN memories m ON m.id = v.memory_id WHERE m.user_id = ?");
+                s.bind_int64(1, user_id);
+                while (s.step()) vec_ids.insert(s.col_int64(0));
+            }
+        }
+        report.rows.emplace_back("vec_memories", static_cast<int64_t>(vec_ids.size()));
+        {
+            // Links have no user_id: they belong to the memories they join
+            // and go with them (ON DELETE CASCADE).
+            Stmt s(db_, "SELECT COUNT(*) FROM memory_links WHERE from_id IN "
+                        "(SELECT id FROM memories WHERE user_id = ?1) OR to_id IN "
+                        "(SELECT id FROM memories WHERE user_id = ?1)");
+            s.bind_int64(1, user_id);
+            report.rows.emplace_back("memory_links", s.step() ? s.col_int64(0) : 0);
+        }
+        const auto tables = funes::sqlite::tables_with_user_id(db_);
+        for (const auto& t : tables) {
+            Stmt s(db_, ("SELECT COUNT(*) FROM " + funes::sqlite::quoted(t) +
+                         " WHERE user_id = ?").c_str());
+            s.bind_int64(1, user_id);
+            report.rows.emplace_back(t, s.step() ? s.col_int64(0) : 0);
+        }
+        if (apply) {
+            for (int64_t id : vec_ids) {
+                Stmt s(db_, "DELETE FROM vec_memories WHERE memory_id = ?");
+                s.bind_int64(1, id);
+                s.step();
+            }
+            // `memories` before the rest: its triggers clear memories_fts and
+            // its foreign keys clear memory_links.
+            {
+                Stmt s(db_, "DELETE FROM memories WHERE user_id = ?");
+                s.bind_int64(1, user_id);
+                s.step();
+            }
+            for (const auto& t : tables) {
+                if (t == "memories") continue;
+                Stmt s(db_, ("DELETE FROM " + funes::sqlite::quoted(t) +
+                             " WHERE user_id = ?").c_str());
+                s.bind_int64(1, user_id);
+                s.step();
+            }
+        }
+        exec_or_throw(db_, apply ? "COMMIT" : "ROLLBACK");
+    } catch (...) {
+        sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
+    return report;
+}
+
 MemoryStore::CronCleanup MemoryStore::cleanup_cron_history(const CronCleanupOptions& opt) {
     CronCleanup report;
     const int64_t user_id = opt.user_id;

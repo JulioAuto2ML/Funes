@@ -3,7 +3,9 @@
 // =============================================================================
 
 #include "user_cli.h"
+#include "../core/memory.h"
 #include "../core/permissions.h"
+#include "../core/tools/fs_guard.h"
 #include "../core/users.h"
 #include "json.hpp"
 #include <pwd.h>
@@ -65,7 +67,8 @@ void usage() {
     std::cerr <<
         "Usage:\n"
         "  funes useradd <username> [--admin] [--name \"Display Name\"] [--locale xx]\n"
-        "  funes userdel <username>\n"
+        "  funes userdel <username> [--purge [--apply]]\n"
+        "  funes user-purge <id> [--apply]          data of an account deleted earlier\n"
         "  funes userlist\n"
         "  funes passwd  <username>\n"
         "  funes locale  <username> [<locale>]        e.g. es, pt-BR\n"
@@ -254,8 +257,51 @@ int cmd_locale(UserStore& users, const std::vector<std::string>& args) {
     return 0;
 }
 
-int cmd_userdel(UserStore& users, const std::vector<std::string>& args) {
+// What a deleted account left, or what a purge takes (7.32.2): rows per table
+// (vectors and memory links included, which UserStore cannot see) and the
+// workspace directory. Returns false if the purge was refused or failed.
+bool report_and_purge(MemoryStore& memory, const std::string& workspace_dir,
+                      int64_t id, bool apply, const char* heading) {
+    const auto rep = memory.purge_user(id, apply);
+    if (!rep.refused.empty()) {
+        std::cerr << "Refusing to purge: " << rep.refused << ".\n";
+        return false;
+    }
+    bool any = false;
+    for (const auto& [table, n] : rep.rows) {
+        if (n == 0) continue;
+        if (!any) std::cout << heading << "\n";
+        any = true;
+        std::cout << "  " << table << ": " << n << "\n";
+    }
+    if (!any) std::cout << heading << " no rows.\n";
+    uint64_t bytes = 0;
+    bool exists = false;
+    std::string err;
+    // The directory only goes once the rows have: a refused or failed purge
+    // above returned before this.
+    const bool ok = fsguard::purge_account_dir(workspace_dir, id, apply, bytes, exists, err);
+    if (!ok) {
+        std::cerr << "Workspace directory not " << (apply ? "removed" : "measured")
+                  << ": " << err << "\n";
+        return false;
+    }
+    if (exists)
+        std::cout << "  workspace " << workspace_dir << "/" << id << "/: "
+                  << bytes << " bytes" << (apply ? " (removed)" : "") << "\n";
+    return true;
+}
+
+int cmd_userdel(UserStore& users, const std::string& db_path,
+                const std::string& workspace_dir, const std::vector<std::string>& args) {
     if (args.empty()) { usage(); return 2; }
+    bool purge = false, apply = false;
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--purge") purge = true;
+        else if (args[i] == "--apply") apply = true;
+        else { usage(); return 2; }
+    }
+    if (apply && !purge) { usage(); return 2; }
     auto user = users.find_by_username(args[0]);
     if (!user) {
         std::cerr << "No such user: " << args[0] << "\n";
@@ -273,6 +319,16 @@ int cmd_userdel(UserStore& users, const std::vector<std::string>& args) {
             return 1;
         }
     }
+    MemoryStore memory(db_path, nullptr);
+    // --purge without --apply is a dry run of the whole thing: nothing is
+    // deleted, the account included.
+    if (purge && !apply) {
+        report_and_purge(memory, workspace_dir, user->id, false,
+                         ("Would delete '" + args[0] + "' (id " + std::to_string(user->id) +
+                          ") and purge:").c_str());
+        std::cout << "Dry run — nothing was changed. Run again with --apply to do it.\n";
+        return 0;
+    }
     std::vector<std::string> jobs;
     if (!users.delete_user(user->id, &jobs)) {
         std::cerr << "Could not delete user '" << args[0] << "'.\n";
@@ -281,18 +337,62 @@ int cmd_userdel(UserStore& users, const std::vector<std::string>& args) {
     std::cout << "Deleted '" << args[0] << "' (id " << user->id
               << ", and its sessions and jid/uid mappings).\n";
     for (const auto& j : jobs) std::cout << "  removed scheduled job " << j << "\n";
+    if (purge) {
+        // Two transactions: if this one fails the account is still gone and
+        // `funes user-purge <id>` finishes the job.
+        if (!report_and_purge(memory, workspace_dir, user->id, true, "Purged:")) {
+            std::cerr << "The account is deleted; finish with: funes user-purge "
+                      << user->id << " --apply\n";
+            return 1;
+        }
+        std::cout << "Id " << user->id << " stays retired.\n";
+        return 0;
+    }
     // What stays, said out loud (7.32.1). The id is retired — no later account
     // is given it — so these rows are unreachable, not inherited; they are
     // kept rather than deleted because a mistaken userdel should not also be
     // an unrecoverable one.
-    const auto left = users.data_left_by(user->id);
-    if (!left.empty()) {
-        std::cout << "Kept, unreachable (id " << user->id << " is never reused):";
-        for (const auto& [table, n] : left) std::cout << " " << table << "=" << n;
-        std::cout << "\n";
+    report_and_purge(memory, workspace_dir, user->id, false,
+                     ("Kept, unreachable (id " + std::to_string(user->id) +
+                      " is never reused):").c_str());
+    std::cout << "Remove it with: funes user-purge " << user->id << " --apply\n";
+    return 0;
+}
+
+// The data of an account deleted earlier (7.32.2). Only an id in
+// retired_user_ids — never a live account, whatever the flags.
+int cmd_user_purge(UserStore& users, const std::string& db_path,
+                   const std::string& workspace_dir, const std::vector<std::string>& args) {
+    if (args.empty() || args.size() > 2) { usage(); return 2; }
+    bool apply = false;
+    if (args.size() == 2) {
+        if (args[1] != "--apply") { usage(); return 2; }
+        apply = true;
     }
-    std::cout << "Its workspace directory, <FUNES_WORKSPACE_DIR>/" << user->id
-              << "/, is kept as well; remove it by hand if it is not wanted.\n";
+    const std::string& a = args[0];
+    if (a.empty() || a.size() > 18 || a.find_first_not_of("0123456789") != std::string::npos) {
+        std::cerr << "Not an account id: " << a << " (see the ids userdel printed)\n";
+        return 2;
+    }
+    const int64_t id = std::stoll(a);
+    if (users.find_by_id(id)) {
+        std::cerr << "Refusing: id " << id << " is a live account. "
+                     "Use funes userdel <username> --purge.\n";
+        return 1;
+    }
+    // purge_user's dry run counts any id; this command is for retired ones
+    // only, so check before showing anything (the apply is refused anyway).
+    if (!users.is_retired(id)) {
+        std::cerr << "Refusing: id " << id << " is not a deleted account.\n";
+        return 1;
+    }
+    MemoryStore memory(db_path, nullptr);
+    if (!report_and_purge(memory, workspace_dir, id, apply,
+                          (apply ? "Purged id " + std::to_string(id) + ":"
+                                 : "Would purge id " + std::to_string(id) + ":").c_str()))
+        return 1;
+    if (!apply) std::cout << "Dry run — nothing was changed. Run again with --apply to do it.\n";
+    else std::cout << "Id " << id << " stays retired.\n";
     return 0;
 }
 
@@ -397,7 +497,7 @@ int cmd_uid_unmap(UserStore& users, const std::vector<std::string>& args) {
 }
 
 const char* const COMMANDS[] = {
-    "useradd", "userdel", "userlist", "passwd", "perms", "locale",
+    "useradd", "userdel", "user-purge", "userlist", "passwd", "perms", "locale",
     "jid-map", "jid-unmap", "uid-map", "uid-unmap"
 };
 
@@ -410,7 +510,8 @@ bool is_user_cli_command(int argc, char** argv) {
     return false;
 }
 
-int run_user_cli(int argc, char** argv, const std::string& db_path) {
+int run_user_cli(int argc, char** argv, const std::string& db_path,
+                 const std::string& workspace_dir) {
     if (argc < 2) { usage(); return 2; }
     const std::string cmd = argv[1];
     std::vector<std::string> args(argv + 2, argv + argc);
@@ -418,7 +519,8 @@ int run_user_cli(int argc, char** argv, const std::string& db_path) {
     try {
         UserStore users(db_path);
         if (cmd == "useradd")   return cmd_useradd(users, args);
-        if (cmd == "userdel")   return cmd_userdel(users, args);
+        if (cmd == "userdel")   return cmd_userdel(users, db_path, workspace_dir, args);
+        if (cmd == "user-purge") return cmd_user_purge(users, db_path, workspace_dir, args);
         if (cmd == "userlist")  return cmd_userlist(users);
         if (cmd == "passwd")    return cmd_passwd(users, args);
         if (cmd == "perms")     return cmd_perms(users, args);

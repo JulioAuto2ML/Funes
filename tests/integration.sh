@@ -1659,7 +1659,19 @@ OUT=$(FUNES_DB="$DB" "$FUNES_BIN" perms itadmin --deny execute_shell 2>&1)
 check "perms warns when the target is an admin" "$OUT" 'stored but not enforced'
 check "admin still resolves to everything"      "$OUT" 'every agent and every tool'
 
-FUNES_DB="$DB" "$FUNES_BIN" userdel itperms > /dev/null 2>&1
+ITPERMS_ID=$(FUNES_DB="$DB" "$FUNES_BIN" userlist 2>&1 | awk '$3 == "itperms" {print $1}')
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" userdel itperms 2>&1)
+check "userdel says how to purge" "$OUT" "user-purge $ITPERMS_ID --apply"
+
+# 7.32.2: the purge takes only a deleted account, and is a dry run first.
+ITADMIN_ID=$(FUNES_DB="$DB" "$FUNES_BIN" userlist 2>&1 | awk '$3 == "itadmin" {print $1}')
+RC=0; OUT=$(FUNES_DB="$DB" "$FUNES_BIN" user-purge "$ITADMIN_ID" --apply 2>&1) || RC=$?
+check "user-purge refuses a live account" "$OUT" 'is a live account'
+check "user-purge on a live account fails" "$RC" '^1$'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" user-purge "$ITPERMS_ID" 2>&1)
+check "user-purge is a dry run by default" "$OUT" 'Dry run'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" user-purge "$ITPERMS_ID" --apply 2>&1)
+check "user-purge --apply keeps the id retired" "$OUT" "Id $ITPERMS_ID stays retired"
 
 # ── funes locale (5.0) ────────────────────────────────────────────────────────
 # An admin sets somebody else's language: PUT /api/me/locale only ever changes

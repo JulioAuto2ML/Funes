@@ -76,4 +76,36 @@ inline void add_column_if_missing(sqlite3* db, const char* table, const char* co
                        column + " " + decl + ";").c_str());
 }
 
+// A name as an SQL identifier, double-quoted.
+inline std::string quoted(const std::string& name) {
+    std::string q = "\"";
+    for (char c : name) { q += c; if (c == '"') q += '"'; }
+    return q + "\"";
+}
+
+// Every ordinary table on this file with a user_id column — MemoryStore's,
+// proposals, the extraction queue, whatever a later version adds — found by
+// asking SQLite rather than listed, so a new per-user table is covered without
+// anyone remembering a list. Virtual tables are skipped, and so are their
+// shadow tables in effect: none has a user_id column (vec0 keeps its
+// partition key as `partition00` in vec_memories_chunks; FTS5's are keyed by
+// rowid), so neither the vectors nor the term index is counted here — a
+// caller that means "everything" handles vec_memories itself (7.32.2,
+// MemoryStore::purge_user) and lets the FTS triggers follow `memories`.
+inline std::vector<std::string> tables_with_user_id(sqlite3* db) {
+    std::vector<std::string> names;
+    {
+        Stmt s(db, "SELECT name FROM sqlite_master WHERE type = 'table' "
+                   "AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'");
+        while (s.step()) names.push_back(s.col_text(0));
+    }
+    std::vector<std::string> out;
+    for (const auto& n : names) {
+        Stmt s(db, "SELECT 1 FROM pragma_table_info(?) WHERE name = 'user_id'");
+        s.bind_text(1, n);
+        if (s.step()) out.push_back(n);
+    }
+    return out;
+}
+
 } // namespace funes::sqlite

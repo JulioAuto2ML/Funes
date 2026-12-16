@@ -17,12 +17,17 @@
 
 #include "memory.h"
 #include "permissions.h"
+#include "proposals.h"
+#include "sqlite_util.h"
+#include "tools/fs_guard.h"
 #include "users.h"
 #include "sqlite3.h"
 #include "tools.h"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <iostream>
 #include <string>
 
@@ -624,10 +629,179 @@ int test_no_permissions_means_none() {
     return 0;
 }
 
+// `funes userdel --purge` / `user-purge` (7.32.2): everything of a deleted
+// account goes — every per-user table, its vectors through vec0, its FTS rows
+// through the triggers, its memory links through the cascade, its workspace —
+// and nothing of anyone else's, whose vectors must still answer a recall.
+static int64_t count_where(const std::string& db, const std::string& sql, int64_t arg) {
+    sqlite3* raw = nullptr;
+    sqlite3_open(db.c_str(), &raw);   // vec0 is an auto-extension: MemoryStore registered it
+    sqlite3_stmt* st = nullptr;
+    int64_t n = -1;
+    if (sqlite3_prepare_v2(raw, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+        if (sql.find('?') != std::string::npos) sqlite3_bind_int64(st, 1, arg);
+        if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int64(st, 0);
+    } else {
+        std::cerr << "prepare failed: " << sqlite3_errmsg(raw) << " — " << sql << "\n";
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(raw);
+    return n;
+}
+
+int test_purge_removes_one_account_and_nothing_else() {
+    const std::string db = temp_db("purge");
+    UserStore users(db);
+    FakeEmbedder emb;
+    MemoryStore store(db, &emb);
+    funes::ProposalStore proposals(db);
+    const int64_t alice = users.create_user("alice", "pw-alice-123", "", UserStore::ROLE_ADMIN);
+    const int64_t bob   = users.create_user("bob", "pw-bob-123", "", UserStore::ROLE_MEMBER);
+    const int64_t carol = users.create_user("carol", "pw-carol-123", "", UserStore::ROLE_MEMBER);
+    CHECK(alice > 0 && bob > alice && carol > bob);
+
+    // The same shapes for both, so a DELETE that forgot its WHERE shows.
+    std::map<int64_t, std::vector<int64_t>> mems;
+    for (int64_t u : {bob, carol}) {
+        const std::string who = u == bob ? "bob" : "carol";
+        const int64_t a = store.remember(u, "funes", "zebra stripes are " + who + " favourite pattern", "user");
+        const int64_t b = store.remember(u, "funes", "quokka photos from " + who + " trip", "user");
+        const int64_t c = store.remember(u, "funes", "lives in Madrid " + who, "extracted");
+        CHECK(a > 0 && b > 0 && c > 0);
+        mems[u] = {a, b, c};
+        CHECK(store.link_memories(u, a, b, "preceded_by"));
+        CHECK(store.supersede(u, c, b));
+        store.append_turn(u, "s-" + who, "funes", "user", "hello from " + who);
+        store.set_summary(u, "s-" + who, "funes", "summary of " + who);
+        CHECK(store.store_result(u, "s-" + who, "funes", "web_fetch", "big page " + who) > 0);
+        store.enqueue_exchange(u, "funes", "s-" + who, "q " + who, "a " + who, funes::Provenance{});
+        CHECK(proposals.create(u, "funes", "execute_shell", nlohmann::json{{"command", "ls"}},
+                               "s-" + who, "", "host") > 0);
+        MemoryStore::CronJob job;
+        job.name = who + " nightly"; job.kind = "agent"; job.agent = "funes";
+        job.task = "remind"; job.schedule = "0 9 * * *"; job.user_id = u; job.next_run_at = 1000;
+        CHECK(store.create_cron_job(job) > 0);
+    }
+    const auto carol_vectors_before =
+        count_where(db, "SELECT COUNT(*) FROM vec_memories WHERE user_id = ?", carol);
+    CHECK(carol_vectors_before == 3);
+    CHECK(count_where(db, "SELECT COUNT(*) FROM vec_memories WHERE user_id = ?", bob) == 3);
+
+    // A live account: counted, never purged.
+    CHECK(!store.purge_user(bob, true).refused.empty());
+    CHECK(!store.purge_user(carol, true).refused.empty());
+    // An id nobody ever had is not "deleted" either.
+    CHECK(!store.purge_user(999, true).refused.empty());
+    CHECK(store.recall(bob, "funes", "zebra stripes", 5).size() >= 1);
+
+    CHECK(users.delete_user(bob));
+    CHECK(users.is_retired(bob));
+    const auto dry = store.purge_user(bob, false);
+    CHECK(dry.refused.empty());
+    std::map<std::string, int64_t> counted(dry.rows.begin(), dry.rows.end());
+    CHECK(counted["memories"] == 3);
+    CHECK(counted["vec_memories"] == 3);
+    CHECK(counted["memory_links"] == 1);
+    CHECK(counted["turns"] == 1);
+    CHECK(counted["proposals"] == 1);
+    CHECK(counted["memory_extract_queue"] == 1);
+    // The dry run changed nothing.
+    CHECK(count_where(db, "SELECT COUNT(*) FROM memories WHERE user_id = ?", bob) == 3);
+
+    const auto done = store.purge_user(bob, true);
+    CHECK(done.refused.empty());
+
+    // Nothing of bob's anywhere.
+    {
+        sqlite3* raw = nullptr;
+        sqlite3_open(db.c_str(), &raw);
+        const auto tables = funes::sqlite::tables_with_user_id(raw);
+        sqlite3_close(raw);
+        CHECK(tables.size() >= 8);
+        for (const auto& t : tables) {
+            const auto n = count_where(db, "SELECT COUNT(*) FROM " + funes::sqlite::quoted(t) +
+                                           " WHERE user_id = ?", bob);
+            if (n != 0) std::cerr << "  left in " << t << ": " << n << "\n";
+            CHECK(n == 0);
+        }
+    }
+    CHECK(count_where(db, "SELECT COUNT(*) FROM vec_memories WHERE user_id = ?", bob) == 0);
+    CHECK(count_where(db, "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'bob'", 0) == 0);
+    for (int64_t id : mems[bob]) {
+        CHECK(count_where(db, "SELECT COUNT(*) FROM memory_links WHERE from_id = ?1 OR to_id = ?1", id) == 0);
+        CHECK(count_where(db, "SELECT COUNT(*) FROM vec_memories WHERE memory_id = ?", id) == 0);
+    }
+
+    // Everything of carol's, still working.
+    CHECK(count_where(db, "SELECT COUNT(*) FROM vec_memories WHERE user_id = ?", carol) == carol_vectors_before);
+    CHECK(count_where(db, "SELECT COUNT(*) FROM memories WHERE user_id = ?", carol) == 3);
+    CHECK(count_where(db, "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'carol'", 0) == 3);
+    CHECK(count_where(db, "SELECT COUNT(*) FROM memory_links WHERE from_id = ?", mems[carol][0]) == 1);
+    CHECK(count_where(db, "SELECT superseded_by FROM memories WHERE id = ?", mems[carol][2]) == mems[carol][1]);
+    const auto hits = store.recall(carol, "funes", "zebra stripes are carol favourite pattern", 3);
+    CHECK(!hits.empty() && hits[0].id == mems[carol][0]);
+    CHECK(store.recent_turns(carol, "s-carol", 10).size() == 1);
+    CHECK(store.get_summary(carol, "s-carol") == "summary of carol");
+    CHECK(store.list_cron_jobs(carol).size() == 1);
+    CHECK(proposals.get(carol, 2).has_value() || proposals.get(carol, 1).has_value());
+
+    // The id stays retired, and a second purge finds nothing to do.
+    CHECK(users.is_retired(bob));
+    const int64_t dave = users.create_user("dave", "pw-dave-123", "", UserStore::ROLE_MEMBER);
+    CHECK(dave > carol && dave != bob);
+    const auto again = store.purge_user(bob, true);
+    CHECK(again.refused.empty());
+    for (const auto& [t, n] : again.rows) CHECK(n == 0);
+    return 0;
+}
+
+// The workspace half: removed only on apply, measured before, and a symlink
+// where the account directory should be is refused rather than followed.
+int test_purge_workspace_dir() {
+    const fs::path root = fs::temp_directory_path() / "funes_iso_purge_ws";
+    const fs::path outside = fs::temp_directory_path() / "funes_iso_purge_outside";
+    fs::remove_all(root);
+    fs::remove_all(outside);
+    fs::create_directories(root / "2" / "notes");
+    fs::create_directories(root / "3");
+    fs::create_directories(outside);
+    { std::ofstream(root / "2" / "notes" / "a.txt") << "hello"; }
+    { std::ofstream(root / "3" / "b.txt") << "carol's"; }
+    { std::ofstream(outside / "precious.txt") << "keep me"; }
+    // A link inside the account's tree: removed as a link, target untouched.
+    fs::create_symlink(outside, root / "2" / "escape");
+    // An account directory that is itself a link.
+    fs::create_symlink(outside, root / "4");
+
+    uint64_t bytes = 0;
+    bool exists = false;
+    std::string err;
+    CHECK(funes::fsguard::purge_account_dir(root, 2, false, bytes, exists, err));
+    CHECK(exists && bytes == 5);
+    CHECK(fs::exists(root / "2" / "notes" / "a.txt"));
+    CHECK(funes::fsguard::purge_account_dir(root, 2, true, bytes, exists, err));
+    CHECK(!fs::exists(root / "2"));
+    CHECK(fs::exists(outside / "precious.txt"));
+    CHECK(fs::exists(root / "3" / "b.txt"));
+
+    CHECK(!funes::fsguard::purge_account_dir(root, 4, true, bytes, exists, err));
+    CHECK(err.find("symlink") != std::string::npos);
+    CHECK(fs::exists(outside / "precious.txt"));
+
+    // Nothing there is not an error.
+    CHECK(funes::fsguard::purge_account_dir(root, 9, true, bytes, exists, err));
+    CHECK(!exists);
+    fs::remove_all(root);
+    fs::remove_all(outside);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_a_deleted_account_is_never_inherited();
     rc |= test_pre_7_32_1_database_does_not_reuse_ids();
+    rc |= test_purge_removes_one_account_and_nothing_else();
+    rc |= test_purge_workspace_dir();
     rc |= test_first_account_is_still_one();
     rc |= test_no_permissions_means_none();
     rc |= test_pre4_vec_table_is_rebuilt_before_first_recall();

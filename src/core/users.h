@@ -120,11 +120,16 @@ public:
     // the account's cron jobs (named in `removed_jobs` when given), so they
     // stop firing. The id is retired: no later account is ever given it, so
     // the memories, conversations and files still keyed by it stay unreachable
-    // rather than becoming a newcomer's (7.32.1). They are not deleted here.
+    // rather than becoming a newcomer's (7.32.1). They are not deleted here;
+    // MemoryStore::purge_user does that (`funes userdel --purge`, 7.32.2).
     bool delete_user(int64_t id, std::vector<std::string>* removed_jobs = nullptr);
 
     // Rows still keyed by `id`, per table — what a deleted account left behind.
+    // Ordinary tables only: vectors are not counted (purge_user's report is).
     std::vector<std::pair<std::string, int64_t>> data_left_by(int64_t id);
+
+    // True if `id` belonged to an account userdel removed (retired_user_ids).
+    bool is_retired(int64_t id);
 
     std::vector<User> list_users();
 

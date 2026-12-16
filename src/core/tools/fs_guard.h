@@ -63,4 +63,14 @@ bool write_confined(const std::filesystem::path& workspace_dir,
                     const std::string& folder, const std::string& name,
                     const std::string& content, std::string& err);
 
+// <root>/<user_id>/ of a deleted account, for `funes userdel --purge`
+// (7.32.2). Measures it — bytes in regular files, links counted as links and
+// never followed — and with `apply` removes it. Refused, nothing touched, when
+// the directory is a symlink or does not resolve to a direct child of `root`:
+// a link planted by the account's own shell must not turn the purge into
+// `rm -r` somewhere else. `exists` is false (and the call succeeds) when there
+// is no directory.
+bool purge_account_dir(const std::filesystem::path& root, int64_t user_id, bool apply,
+                       uint64_t& bytes, bool& exists, std::string& err);
+
 } // namespace funes::fsguard

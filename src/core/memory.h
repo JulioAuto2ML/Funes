@@ -496,6 +496,23 @@ public:
     struct SessionRef { int64_t user_id = 0; std::string session; int64_t turns = 0; };
     std::vector<SessionRef> sessions_with_prefix(int64_t user_id, const std::string& prefix);
 
+    // ── Purging a deleted account (7.32.2, `funes userdel --purge`) ───────────
+    // Everything a *retired* account left on this file: every row of every
+    // table with a user_id column (found by asking SQLite, like
+    // UserStore::next_user_id), its vectors — removed through the vec0 table,
+    // never its shadow tables — and, through `memories`, what hangs off a
+    // memory without a user_id of its own: the FTS5 index (its triggers) and
+    // memory_links (ON DELETE CASCADE). `apply` is refused for an id that is a
+    // live account or is not in retired_user_ids: this is for after userdel,
+    // never instead of it. The id stays retired. Without `apply` it only
+    // counts (any id). The counts are what is (or was) there, and the
+    // deletion is one transaction.
+    struct PurgeReport {
+        std::string refused;                                  // empty = ok
+        std::vector<std::pair<std::string, int64_t>> rows;    // table → rows
+    };
+    PurgeReport purge_user(int64_t user_id, bool apply);
+
     // ── Cron jobs (scheduled recurring work) ──────────────────────────────────
     // See core/cron_schedule.h for the expression syntax and core/cron_runner.h
     // for what actually executes a due job. This class only owns the table.

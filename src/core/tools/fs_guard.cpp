@@ -130,4 +130,47 @@ bool write_confined(const fs::path& workspace_dir, const std::string& folder,
     return true;
 }
 
+bool purge_account_dir(const fs::path& root, int64_t user_id, bool apply,
+                       uint64_t& bytes, bool& exists, std::string& err) {
+    bytes = 0;
+    exists = false;
+    if (user_id <= 0) { err = "not an account id"; return false; }
+    std::error_code ec;
+    const fs::path dir = root / std::to_string(user_id);
+    const auto st = fs::symlink_status(dir, ec);
+    if (ec || st.type() == fs::file_type::not_found) return true;
+    exists = true;
+    if (st.type() == fs::file_type::symlink) {
+        err = dir.string() + " is a symlink; refusing to follow it";
+        return false;
+    }
+    if (st.type() != fs::file_type::directory) {
+        err = dir.string() + " is not a directory";
+        return false;
+    }
+    const fs::path real_root = fs::canonical(root, ec);
+    if (ec) { err = "workspace root does not resolve: " + root.string(); return false; }
+    const fs::path real_dir = fs::canonical(dir, ec);
+    if (ec || real_dir.parent_path() != real_root) {
+        err = dir.string() + " does not resolve inside " + real_root.string();
+        return false;
+    }
+    // recursive_directory_iterator does not descend into a linked directory
+    // unless asked to, and symlink_status measures the link itself.
+    for (auto it = fs::recursive_directory_iterator(real_dir, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code e2;
+        const auto s2 = it->symlink_status(e2);
+        if (!e2 && s2.type() == fs::file_type::regular) {
+            const auto n = it->file_size(e2);
+            if (!e2) bytes += n;
+        }
+    }
+    if (!apply) return true;
+    // remove_all removes a symlink inside the tree, not what it points to.
+    fs::remove_all(real_dir, ec);
+    if (ec) { err = "could not remove " + real_dir.string() + ": " + ec.message(); return false; }
+    return true;
+}
+
 } // namespace funes::fsguard

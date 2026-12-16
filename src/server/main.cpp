@@ -216,7 +216,7 @@ void print_usage(std::ostream& out) {
            "  funes --help | help         this text\n\n"
            "  funes ask [question]        ask the running server over funes.sock; pipe input in\n\n"
            "Accounts (run against $FUNES_DB, no server, no LLM):\n"
-           "  useradd  userdel  userlist  passwd  perms  locale  jid-map  jid-unmap\n"
+           "  useradd  userdel  user-purge  userlist  passwd  perms  locale  jid-map  jid-unmap\n"
            "  uid-map  uid-unmap   (who a local connection to funes.sock is)\n\n"
            "Maintenance:\n"
            "  cron-cleanup                remove pre-4.1 scheduled-run leftovers\n"
@@ -352,8 +352,11 @@ int main(int argc, char** argv) {
     // and exits without starting the server. Dispatched here, after the config
     // and the database path are known but before anything opens a socket or
     // queries the LLM — a CLI invocation must not need a reachable model.
-    if (funes::is_user_cli_command(argc, argv))
-        return funes::run_user_cli(argc, argv, db_path);
+    if (funes::is_user_cli_command(argc, argv)) {
+        const std::string ws = funes::env("FUNES_WORKSPACE_DIR");
+        return funes::run_user_cli(argc, argv, db_path,
+                                   ws.empty() ? data_dir() + "/workspace" : fs::absolute(ws).string());
+    }
 
     // Same deal for the one-off maintenance commands (`funes cron-cleanup`).
     if (funes::is_maint_cli_command(argc, argv)) {
