@@ -227,10 +227,18 @@ std::string Healer::on_open(const incidents::Incident& i) {
     }
 
     if (level == Level::Act) {
+        const ActResult res = opt_.act ? opt_.act(rule, i) : ActResult(false, "no runner");
+        const bool ok = res.ok;
+        std::string detail = res.out.substr(0, 300);
+        // Counted only if something was started (7.32.2): a retry refused
+        // because the job was still running is not an attempt that failed,
+        // and counting it used to spend the day's two on nothing.
+        if (!res.attempted) {
+            std::cerr << "[heal] " << i.key << ": not acted (" << rule.action << "): " << detail << "\n";
+            return say("\n\nI did not ", "\n\nNo hice: ") + rule.action + ": " + detail + hint;
+        }
         acted_by_key_[i.key].push_back(now);
         acted_by_rule_[rule.when].push_back(now);
-        const auto [ok, out] = opt_.act ? opt_.act(rule, i) : std::make_pair(false, std::string("no runner"));
-        std::string detail = out.substr(0, 300);
         std::cerr << "[heal] " << i.key << ": acted (" << rule.action << ") → " << (ok ? "ok" : "FAILED") << "\n";
         return say("\n\n🔧 Already done: ", "\n\n🔧 Ya hice: ") + rule.action +
                (ok ? say(". I will tell you when the check passes again.", ". Te aviso cuando el chequeo vuelva a pasar.")

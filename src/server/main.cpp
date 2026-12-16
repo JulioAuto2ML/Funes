@@ -933,7 +933,23 @@ int main(int argc, char** argv) {
         };
         ho.propose = make_proposal;
         ho.act = [&proposals, &api, &tools, &memory, &defaults, first_admin, make_proposal](
-                     const funes::heal::Rule& r, const funes::incidents::Incident& i) -> std::pair<bool, std::string> {
+                     const funes::heal::Rule& r, const funes::incidents::Incident& i) -> funes::heal::ActResult {
+            // A job still running is not retried, and that is no attempt
+            // (7.32.2): run_job_now would answer "already running" on its own
+            // thread, after the healer had counted it. Checked here, before a
+            // proposal is made; a run that starts between this and the claim
+            // is still refused by claim_cron_job, just counted.
+            if (r.tool == "run_job_now") {
+                const json& a = r.args.contains("arguments") ? r.args["arguments"] : r.args;
+                int64_t job = 0;
+                if (a.contains("id") && a["id"].is_number_integer()) job = a["id"].get<int64_t>();
+                else if (a.contains("id") && a["id"].is_string())
+                    try { job = std::stoll(a["id"].get<std::string>()); } catch (...) {}
+                const auto j = job > 0 ? memory.get_cron_job(-1, job) : std::nullopt;
+                if (j && j->running)
+                    return {false, "job #" + std::to_string(job) + " is still running, so it was not "
+                                   "started again", /*attempted=*/false};
+            }
             const auto admin = first_admin();
             const int64_t id = make_proposal(r, i);
             if (!admin || !id) return {false, "no admin to act as"};

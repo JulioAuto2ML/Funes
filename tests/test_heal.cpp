@@ -62,6 +62,7 @@ struct Fixture {
     int64_t clock = 1'000'000;
     int proposals = 0, acts = 0;
     bool act_ok = true;
+    bool act_started = true;
     std::string last_args;
 
     Fixture() {
@@ -74,9 +75,10 @@ struct Fixture {
             last_args = r.args.dump();
             return static_cast<int64_t>(40 + ++proposals);
         };
-        o.act = [this](const Rule& r, const Incident&) {
+        o.act = [this](const Rule& r, const Incident&) -> ActResult {
             ++acts;
             last_args = r.args.dump();
+            if (!act_started) return {false, "job #2 is still running", false};
             return std::make_pair(act_ok, std::string(act_ok ? "whatsapp-bridge-funes: active" : "exit 1: unit not found"));
         };
         o.now = [this] { return clock; };
@@ -163,6 +165,28 @@ int test_act_twice_then_propose() {
     return 0;
 }
 
+// 7.32.2: a retry refused because the job is still running started nothing,
+// so it is not one of the two tries a day.
+int test_a_retry_that_started_nothing_does_not_count() {
+    Fixture f;
+    Healer h = f.healer();
+    f.act_started = false;
+    for (int n = 1; n <= 3; ++n) {
+        const std::string t = h.on_open(incident("probe_services:bridge-funes", n));
+        CHECK(t.find("still running") != std::string::npos);
+        f.clock += 600;
+    }
+    CHECK(f.acts == 3 && f.proposals == 0);
+    f.act_started = true;
+    h.on_open(incident("probe_services:bridge-funes", 4));
+    h.on_open(incident("probe_services:bridge-funes", 5));
+    CHECK(f.acts == 5 && f.proposals == 0);
+    const std::string third = h.on_open(incident("probe_services:bridge-funes", 6));
+    CHECK(f.acts == 5 && f.proposals == 1);
+    CHECK(third.find("aprobar") != std::string::npos);
+    return 0;
+}
+
 int test_a_failed_act_says_so() {
     Fixture f;
     f.act_ok = false;
@@ -226,6 +250,7 @@ int main(int argc, char** argv) {
     rc |= test_each_level();
     rc |= test_job_rule_gets_the_jobs_id();
     rc |= test_act_twice_then_propose();
+    rc |= test_a_retry_that_started_nothing_does_not_count();
     rc |= test_a_failed_act_says_so();
     rc |= test_the_notice_carries_the_action();
     if (rc == 0) std::cout << "test_heal: all passed\n";

@@ -33,6 +33,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace funes::heal {
@@ -72,11 +73,23 @@ std::optional<Rule> rule_for(const Policy& policy, const std::string& key);
 // (`error` says which, "" for missing or fine).
 Policy load_policy_file(const std::string& path, std::string* error = nullptr);
 
+// What `act` did. `attempted` = false when nothing was started — a
+// run_job_now whose job is already running (7.32.2): that is not a try that
+// "did not hold", and does not count against the twice-a-day limit.
+struct ActResult {
+    bool        ok = false;
+    std::string out;
+    bool        attempted = true;
+    ActResult() = default;
+    ActResult(bool o, std::string t, bool a = true) : ok(o), out(std::move(t)), attempted(a) {}
+    ActResult(std::pair<bool, std::string> p) : ok(p.first), out(std::move(p.second)) {}  // NOLINT
+};
+
 struct Options {
     // Store the rule's call as a proposal; its number, 0 on failure.
     std::function<int64_t(const Rule&, const incidents::Incident&)> propose;
-    // Run it now. {ok, what the call answered}.
-    std::function<std::pair<bool, std::string>(const Rule&, const incidents::Incident&)> act;
+    // Run it now: {ok, what the call answered, whether anything was started}.
+    std::function<ActResult(const Rule&, const incidents::Incident&)> act;
     std::function<int64_t()> now;
     // An incident no rule covers (H3): handed to the doctor, off this thread.
     std::function<void(const incidents::Incident&)> unmatched;
