@@ -69,7 +69,12 @@ going past a refused address, reconnects once on a dropped connection, stops on
 a refused *sender* (quota), and appends every accepted address to
 `runs/<publication>/<date>.sent` as it goes. A retry skips those, so it reaches
 only who is still owed; the run record says `partial` with `recipients`,
-`failed` and `not_attempted` until then. Before, one bad address at line 40
+`failed` and `not_attempted` until then. The ledger is the issue's (publication + date),
+not the HTML file's: `publish_issue.py` passes it, and `send_newsletter.py
+--publication ID` by hand uses the same one. A retry whose rendered content
+differs from what the first recipients got (`<ledger>.sha256`) still sends to
+who is owed, but prints `CONTENT CHANGED` and the run record carries a `note`
+(7.32.2). Before, one bad address at line 40
 mailed 39 people, recorded `blocked`, told the curator "Nothing was sent", and
 every retry mailed the 39 again.
 

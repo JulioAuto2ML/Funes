@@ -208,5 +208,54 @@ class PartialSend(unittest.TestCase):
             self.assertEqual(len(sn.load_ledger(d / "runs" / "newsletter_2026-12-15.html.sent")), 4)
 
 
+    # 7.32.2: the ledger belongs to the issue, and a retry that would send
+    # different content than the first recipients got says so.
+    def test_a_retry_with_different_content_says_so(self):
+        with TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "runs" / "ai-pulse" / "2026-12-15.sent"
+            self._run(ledger, self._server_refusing("s3@example.com"))
+            self.HTML = "<p>issue, rewritten</p>"
+            out = io.StringIO()
+            with mock.patch.object(sn.smtplib, "SMTP", mock.MagicMock(return_value=self._server_refusing())), \
+                    redirect_stdout(out):
+                report = sn.send_newsletter("me@gmail.com", "pw", self.SUBS, "S", self.HTML,
+                                            ledger=ledger)
+            self.assertTrue(report.content_changed)
+            self.assertIn("CONTENT CHANGED: 4 subscriber(s)", out.getvalue())
+            self.assertEqual(report.sent, ["s3@example.com"])          # still only who is owed
+
+    def test_a_retry_with_the_same_content_is_quiet(self):
+        with TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "l.sent"
+            self._run(ledger, self._server_refusing("s3@example.com"))
+            out = io.StringIO()
+            with mock.patch.object(sn.smtplib, "SMTP", mock.MagicMock(return_value=self._server_refusing())), \
+                    redirect_stdout(out):
+                report = sn.send_newsletter("me@gmail.com", "pw", self.SUBS, "S", self.HTML,
+                                            ledger=ledger)
+            self.assertFalse(report.content_changed)
+            self.assertNotIn("CONTENT CHANGED", out.getvalue())
+
+    def test_by_hand_with_a_publication_uses_the_issues_ledger(self):
+        # The same file publish_issue.py passes, so a hand retry after a
+        # partial publish continues that list instead of starting a new one.
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "newsletter_2026-12-15.html").write_text("<p>x</p>")
+            (d / "subscribers.txt").write_text("\n".join(self.SUBS))
+            (d / ".env").write_text("GMAIL_ADDRESS=me@gmail.com\nGMAIL_APP_PASSWORD=pw\n")
+            ledger = d / "runs" / "ai-pulse" / "2026-12-15.sent"
+            ledger.parent.mkdir(parents=True)
+            ledger.write_text("s1@example.com\ns2@example.com\n")
+            server = self._server_refusing()
+            argv = ["send_newsletter.py", "2026-12-15", "--dir", str(d), "--publication", "ai-pulse"]
+            with mock.patch.object(sn.smtplib, "SMTP", mock.MagicMock(return_value=server)), \
+                 mock.patch.object(sn.sys, "argv", argv), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    sn.main()
+            self.assertEqual(cm.exception.code, 0)
+            self.assertEqual(len(server.sendmail.call_args_list), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

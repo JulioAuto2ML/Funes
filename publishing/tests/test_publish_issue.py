@@ -220,6 +220,20 @@ class RunRecords(unittest.TestCase):
         self.assertIn("PARTIAL SEND", out.getvalue())
         self.assertNotIn("NOT sent", out.getvalue())
 
+    def test_a_retry_with_changed_content_is_noted_on_the_record(self):
+        # 7.32.2: not silently a different issue for the rest.
+        with TemporaryDirectory() as tmp:
+            f = Fixture(tmp)
+            sender = mock.Mock(returncode=0, stderr="", stdout=(
+                "CONTENT CHANGED: 2 subscriber(s) got an earlier version of this issue; "
+                "the 1 still owed get this one.\n  ✓ Sent to e@f.com\n"))
+            code, out = f.run(send=True, sender=sender)
+            record = f.record()
+        self.assertEqual(code, 0)
+        self.assertEqual(record["status"], "sent")
+        self.assertIn("earlier version", record["note"])
+        self.assertIn("CONTENT CHANGED", out)
+
     def test_the_sender_is_given_the_issues_ledger(self):
         with TemporaryDirectory() as tmp:
             f = Fixture(tmp)

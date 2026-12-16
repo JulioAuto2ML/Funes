@@ -644,6 +644,11 @@ def publish(target_date, publication, work_dir, send, dry_run=False, lock_held=F
     print(proc.stdout.strip())
     if proc.stderr.strip():
         print(proc.stderr.strip())
+    # 7.32.2: a retry whose rendered issue differs from what the first
+    # recipients got goes on (they are owed it), but the record says so.
+    changed = [l.strip() for l in proc.stdout.splitlines() if l.strip().startswith("CONTENT CHANGED")]
+    if changed:
+        record["note"] = changed[0][len("CONTENT CHANGED: "):]
 
     record["duration_s"] = round(time.time() - started, 1)
     if proc.returncode != 0:

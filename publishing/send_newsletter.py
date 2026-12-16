@@ -5,6 +5,7 @@ send_newsletter.py — Sends the daily AI Pulse HTML newsletter via Gmail SMTP.
 Usage:
     python3 send_newsletter.py [YYYY-MM-DD] [--dir PATH] [--dry-run]
                                [--subject TEXT] [--recipients FILE] [--html FILE]
+                               [--publication ID] [--ledger FILE]
 
     If no date is given, today's date is used. --subject and --recipients come
     from the publication config via publish_issue.py; on their own the defaults
@@ -26,9 +27,12 @@ account).
 Subscribers are read from <dir>/subscribers.txt (one address per line; # = comment).
 
 One address failing does not stop the others, and every address that was sent
-is appended to a ledger the moment the server accepts it (`--ledger FILE`,
-default <dir>/runs/<newsletter file>.sent). A second run for the same issue
-skips what the ledger holds, so a retry reaches only the addresses still owed.
+is appended to a ledger the moment the server accepts it (`--ledger FILE`;
+with `--publication ID` <dir>/runs/<ID>/<date>.sent, the issue's, which is
+what publish_issue.py passes; else <dir>/runs/<newsletter file>.sent). A second
+run for the same issue skips what the ledger holds, so a retry reaches only the
+addresses still owed. If the content differs from what the first recipients
+got (<ledger>.sha256), it says CONTENT CHANGED (7.32.2).
 Until 7.32.1 a refused address at line 40 ended the run with 39 people mailed,
 was reported as "nothing was sent", and every retry mailed those 39 again.
 
@@ -120,11 +124,22 @@ def _record_sent(path, addr):
         os.fsync(f.fileno())
 
 
+def content_digest(subject: str, html_body: str) -> str:
+    import hashlib
+    return hashlib.sha256((subject + "\n" + html_body).encode("utf-8")).hexdigest()
+
+
+def _digest_path(ledger) -> Path:
+    """Beside the ledger: what the issue's first recipients were sent."""
+    return Path(str(ledger) + ".sha256")
+
+
 class SendReport:
     """What one run did: sent now, sent before (ledger), failed with why, and
     not attempted because the connection could not be had back."""
     def __init__(self):
         self.sent, self.already, self.failed, self.not_attempted = [], [], [], []
+        self.content_changed = False
 
     @property
     def complete(self):
@@ -175,6 +190,24 @@ def send_newsletter(
     if not todo:
         print("Every subscriber already has this issue — nothing to send.")
         return report
+
+    # 7.32.2: the ledger is the issue's (publication + date), so a retry after
+    # the HTML was rendered again still reaches only who is owed — but if what
+    # it would send is not what the first recipients got, it says so rather
+    # than quietly sending a different issue to the rest. The digest of the
+    # first attempt's content stays beside the ledger.
+    if ledger and not dry_run:
+        digest = content_digest(subject, html_body)
+        dpath = _digest_path(ledger)
+        if dpath.exists():
+            first = dpath.read_text(encoding="utf-8").strip()
+            if done and first and first != digest:
+                report.content_changed = True
+                print(f"CONTENT CHANGED: {len(report.already)} subscriber(s) got an earlier "
+                      f"version of this issue; the {len(todo)} still owed get this one.")
+        elif not done:
+            dpath.parent.mkdir(parents=True, exist_ok=True)
+            dpath.write_text(digest + "\n", encoding="utf-8")
 
     plain = re.sub(r"<[^>]+>", "", html_body)
     plain = re.sub(r"\n{3,}", "\n\n", plain).strip()
@@ -275,6 +308,7 @@ def main():
     recipients   = take("--recipients") or "subscribers.txt"
     html_name    = take("--html") or ""
     ledger_arg   = take("--ledger")
+    publication  = take("--publication") or ""
 
     dry_run = "--dry-run" in args
     positional = [a for a in args if not a.startswith("-")]
@@ -325,7 +359,14 @@ def main():
     # the closest thing to a publication name this script is given.
     sender_name = subject.split("·")[0].strip() or "AI Pulse"
     html_file = Path(html_name).name if html_name else f"newsletter_{target_date.isoformat()}.html"
-    ledger = Path(ledger_arg) if ledger_arg else work_dir / "runs" / f"{html_file}.sent"
+    # The issue's ledger, the one publish_issue.py passes, when the
+    # publication is known (7.32.2); else one per newsletter file, as before.
+    if ledger_arg:
+        ledger = Path(ledger_arg)
+    elif publication:
+        ledger = work_dir / "runs" / publication / f"{target_date.isoformat()}.sent"
+    else:
+        ledger = work_dir / "runs" / f"{html_file}.sent"
     try:
         report = send_newsletter(gmail_address, app_password, subscribers, subject, html_body,
                                  dry_run=dry_run, sender_name=sender_name, ledger=ledger)
