@@ -93,6 +93,7 @@ add_library(funes_core STATIC
     src/core/text_utils.cpp
     src/core/auto_memory.cpp
     src/core/memory_provenance.cpp
+    src/core/identifiers.cpp
     src/core/memory_facts.cpp
     src/core/fact_extraction.cpp
     src/core/citation.cpp
