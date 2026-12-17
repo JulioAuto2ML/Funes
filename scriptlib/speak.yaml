@@ -29,9 +29,13 @@ output:
       lang:        {type: string}
       sink:        {type: string}
       reconnected: {type: boolean}
-# paplay talks to the user's PulseAudio server, which wants its cookie. The
-# socket itself (/run/user/<uid>/pulse/native) is under /run, readable by
-# default; Landlock does not gate connecting to it.
+# paplay talks to the user's PulseAudio server (/run/user/<uid>/pulse/native),
+# which wants its cookie, and bluetoothctl talks to bluez over the system D-Bus:
+# both unix sockets, denied without `unix: true` since 7.36. The grant is the
+# whole user session (systemd included), not just these two sockets — accepted
+# because the model only hands speak text, never a command; a per-path grant
+# is a ROADMAP item.
+unix: true
 access:
   read: ["${HOME}/.config/pulse"]
 
