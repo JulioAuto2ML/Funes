@@ -276,7 +276,7 @@ Result run_forked(const std::vector<std::string>& argv, std::vector<std::string>
 } // namespace
 
 std::vector<std::string> child_environment(
-    const std::vector<std::pair<std::string, std::string>>& extra_env) {
+    const std::vector<std::pair<std::string, std::string>>& extra_env, bool session_bus) {
     // Exact names a program needs to start and find its libraries, and the
     // prefixes for locale and desktop-session plumbing. Deliberately no
     // FUNES_* entry: the server's own configuration is not the child's
@@ -306,6 +306,8 @@ std::vector<std::string> child_environment(
     }
 
     auto passes = [&](const std::string& key) {
+        if (!session_bus && (key == "XDG_RUNTIME_DIR" || key == "DBUS_SESSION_BUS_ADDRESS"))
+            return false;
         for (const char* k : kExact)  if (key == k) return true;
         for (const char* p : kPrefix) if (key.rfind(p, 0) == 0) return true;
         for (const auto& n : extra_names) if (key == n) return true;
@@ -351,7 +353,7 @@ void close_fds_above_stdio() noexcept {
 }
 
 int trampoline_main(int argc, char** argv) {
-    // funes _exec [--cgroup=DIR] [--sandbox --ro=P --rx=P --rw=P --connect=N]
+    // funes _exec [--cgroup=DIR] [--sandbox --ro=P --rx=P --rw=P --connect=N --unix]
     //             -- PROGRAM ARGS...
     // Nothing the parent held reaches the program, whoever forked us (the
     // vendored MCP client as well as run_forked). The trampoline opens what
@@ -370,6 +372,7 @@ int trampoline_main(int argc, char** argv) {
         else if (a.rfind("--rx=", 0) == 0)  policy.exec.push_back(a.substr(5));
         else if (a.rfind("--rw=", 0) == 0)  policy.write.push_back(a.substr(5));
         else if (a.rfind("--connect=", 0) == 0) policy.connect.push_back(std::atoi(a.c_str() + 10));
+        else if (a == "--unix")              policy.unix_sockets = true;
         else if (a.rfind("--observe=", 0) == 0) observe_to = a.substr(10);
         else if (a.rfind("--stage=", 0) == 0)   policy.stage = a.substr(8);
         else if (a.rfind("--overlay=", 0) == 0) policy.overlay.push_back(a.substr(10));
@@ -443,13 +446,20 @@ int trampoline_main(int argc, char** argv) {
     return 127;
 }
 
+namespace {
+// A sandboxed run without the unix grant is not told where the user's bus is.
+bool keeps_session_bus(const std::optional<funes::sandbox::Policy>& policy) {
+    return !(policy && !policy->unix_sockets && funes::sandbox::enabled());
+}
+} // namespace
+
 Result run_argv(const std::vector<std::string>& argv, const fs::path& cwd,
                 int timeout_seconds, size_t max_output_bytes,
                 const std::vector<std::pair<std::string, std::string>>& extra_env,
                 bool separate_stderr, const std::optional<funes::cgroup::Limits>& limits,
                 const std::optional<funes::sandbox::Policy>& policy) {
     if (argv.empty()) return {-1, "run_argv: empty argv", {}, false, {}};
-    return run_forked(argv, child_environment(extra_env), cwd, timeout_seconds,
+    return run_forked(argv, child_environment(extra_env, keeps_session_bus(policy)), cwd, timeout_seconds,
                       max_output_bytes, separate_stderr, limits, policy);
 }
 
@@ -461,7 +471,7 @@ Result run_shell_command(const std::string& command, const fs::path& cwd,
     // "unconfined" is about what it can reach on the machine — not a reason
     // to also hand it the server's own service token, which `env` would then
     // print straight into the model's context.
-    return run_forked({"/bin/sh", "-c", command}, child_environment(), cwd, timeout_seconds,
+    return run_forked({"/bin/sh", "-c", command}, child_environment({}, keeps_session_bus(policy)), cwd, timeout_seconds,
                       max_output_bytes, false, limits, policy);
 }
 

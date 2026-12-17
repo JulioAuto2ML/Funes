@@ -98,6 +98,8 @@ struct ScriptSpec {
     //     write:   [${FUNES_NEWS_FEED_DIR}]
     //     exec:    [/srv/tools]
     //     connect: [443, 8002]     # absent = network not restricted
+    //   unix: true                 # top level (or access.unix): unix sockets
+    //                              # — the user's systemd/D-Bus; absent = denied
     // Absolute paths, ${VAR}-expanded; an entry naming an unset or empty
     // variable is dropped (that deployment does not have the thing). The
     // script's own library directory is always readable and executable — that
@@ -132,7 +134,7 @@ struct ScriptSpec {
 };
 
 // An `access:` block — {read, write, exec: [absolute paths], connect: [TCP
-// ports]} — added to `into`. Shared by script manifests and an agent's MCP
+// ports], unix: bool} — added to `into`. Shared by script manifests and an agent's MCP
 // stdio servers (agent_config.cpp), so the two cannot come to mean different
 // things. Paths are ${VAR}-expanded; one naming an unset variable is dropped.
 // Returns an empty string, or what is wrong, prefixed with `owner`.

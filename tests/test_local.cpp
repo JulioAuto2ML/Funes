@@ -119,7 +119,19 @@ int test_own_children_are_refused() {
     // proves nothing, and a terminal's other programs are not its children.
     CHECK(funes::service_cgroup_of(30, proc.string()).empty());
     CHECK(!funes::is_own_child(30, 10, funes::service_cgroup_of(30, proc.string()), proc.string()));
-    std::cout << "  ok: Funes's own children are refused, by ancestry and by cgroup\n";
+    // Fails closed (7.36): when "not our child" cannot be shown, the peer is
+    // refused. Each of these used to come back false (admitted).
+    CHECK(funes::is_own_child(99, 10, svc, proc.string()));                 // no /proc/99 at all (cgroup unreadable)
+    CHECK(funes::is_own_child(99, 10, "", proc.string()));                  // no cgroup module: stat unreadable
+    write(proc / "50" / "stat", "garbage\n");
+    CHECK(funes::is_own_child(50, 10, "", proc.string()));                  // stat not in the shape it should be
+    write(proc / "51" / "stat", "51 (x) S 60 0\n");                         // parent 60 is missing
+    CHECK(funes::is_own_child(51, 10, "", proc.string()));
+    write(proc / "52" / "cgroup", "");
+    write(proc / "52" / "stat", "52 (x) S 1 0\n");
+    CHECK(funes::is_own_child(52, 10, svc, proc.string()));                 // empty cgroup file with a unit cgroup set
+    CHECK(!funes::is_own_child(52, 10, "", proc.string()));                 // …but a readable chain to init is still admitted
+    std::cout << "  ok: Funes's own children are refused, by ancestry and by cgroup — and so is a peer it cannot read\n";
     return 0;
 }
 

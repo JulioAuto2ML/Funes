@@ -124,6 +124,7 @@ std::string McpPool::key_for(const McpServerConfig& srv, const std::string& agen
                       join(srv.access.read) + '\x1e' + join(srv.access.exec) + '\x1e' +
                       join(srv.access.write) + '\x1e';
     for (int p : srv.access.connect) key += std::to_string(p) + ',';
+    key += srv.access.unix_sockets ? "\x1eunix" : "";
     return key;
 }
 

@@ -24,6 +24,14 @@
 //     otherwise the network is not restricted (Landlock rules are per port,
 //     not per address — net_guard is still what judges hosts)
 //   - signals and abstract unix sockets scoped to the sandbox (ABI 6)
+//   - unix sockets: socket(AF_UNIX) is refused (EACCES) by the seccomp filter
+//     unless the policy says `unix_sockets` (a manifest's `unix: true`, 7.36).
+//     Landlock does not gate connect() on a pathname socket before ABI 9, and
+//     /run is readable: on 2026-12-17 a script with `effects: none` connected
+//     to $XDG_RUNTIME_DIR/bus and ran `systemd-run --user` — a full escape from
+//     Landlock, seccomp and the cgroup. socketpair() stays allowed (it reaches
+//     nothing outside the process). A granted child also loses the abstract
+//     socket scope; the signal scope stays for everyone
 //   - ptrace into anything outside the sandbox refused — which is also what
 //     keeps /proc/<server pid>/mem unopenable: funes.local is setenv'd into
 //     the server's heap, and with yama's ptrace_scope at 0 (yoda) any process
@@ -47,6 +55,12 @@ struct Policy {
     std::vector<std::string> exec;     // read + execute
     std::vector<std::string> write;    // everything, including execute
     std::vector<int>         connect;  // TCP ports; empty = network unrestricted
+    // Allow socket(AF_UNIX) and lift the abstract-socket scope. Default off:
+    // a unix socket is how a child reaches the user's systemd or D-Bus, and
+    // through them runs code outside every sandbox. Granted only to scripts
+    // that talk to systemd (`unix: true`) — and that is a grant of the whole
+    // user session, not of one socket. Trampoline option: --unix.
+    bool unix_sockets = false;
     // Learn mode (observe.h): record what the child touches, under this same
     // policy. Not a right — the trampoline's supervisor only watches.
     bool observe = false;
@@ -70,7 +84,7 @@ Policy base();
 // base() plus `workspace` read-write — scripts and shell commands.
 Policy for_workspace(const std::filesystem::path& workspace);
 
-// The trampoline's options for `p`: --ro=, --rx=, --rw=, --connect=, --stage=, --overlay=.
+// The trampoline's options for `p`: --ro=, --rx=, --rw=, --connect=, --unix, --stage=, --overlay=.
 std::vector<std::string> trampoline_args(const Policy& p);
 
 // In the trampoline, after the cgroup is joined and before exec: set

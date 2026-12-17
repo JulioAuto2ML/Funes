@@ -88,9 +88,16 @@ std::string json_scalar(const nlohmann::json& v) {
 std::string parse_access(const YAML::Node& node, const std::string& owner,
                          funes::sandbox::Policy& into) {
     if (!node.IsMap())
-        return owner + ": access must be a map of read, write, exec, connect.";
+        return owner + ": access must be a map of read, write, exec, connect, unix.";
     for (const auto& kv : node) {
         const std::string key = kv.first.as<std::string>();
+        if (key == "unix") {
+            bool granted = false;
+            try { granted = kv.second.as<bool>(); }
+            catch (const YAML::Exception&) { return owner + ": access.unix must be true or false."; }
+            into.unix_sockets = into.unix_sockets || granted;
+            continue;
+        }
         if (!kv.second.IsSequence())
             return owner + ": access." + key + " must be a list.";
         if (key == "connect") {
@@ -107,7 +114,7 @@ std::string parse_access(const YAML::Node& node, const std::string& owner,
                                        : key == "write" ? &into.write
                                        : key == "exec"  ? &into.exec : nullptr;
         if (!list)
-            return owner + ": unknown access '" + key + "' (read, write, exec, connect).";
+            return owner + ": unknown access '" + key + "' (read, write, exec, connect, unix).";
         for (const auto& n : kv.second) {
             const std::string raw = n.as<std::string>();
             if (names_unset_variable(raw)) continue;
@@ -329,6 +336,14 @@ std::string load_script(const std::string& library_path, const std::string& name
         if (!err.empty()) return err;
     }
 
+    // unix: true — may create unix sockets (sandbox.h, 7.36): the user's
+    // systemd and D-Bus. Denied unless written down here. Also accepted
+    // inside `access:` (that is where an MCP server spells it).
+    if (root["unix"]) {
+        try { spec.access.unix_sockets = root["unix"].as<bool>() || spec.access.unix_sockets; }
+        catch (const YAML::Exception&) { return "Script '" + id + "': unix must be true or false."; }
+    }
+
     // learn: true — every run is watched (observe.h) and what it touched is
     // kept for `funes script-learn <name> --from-log`.
     if (root["learn"]) {
@@ -488,6 +503,7 @@ funes::sandbox::Policy script_policy(const ScriptSpec& spec, const fs::path& wor
     for (const auto& s : spec.access.exec)  policy.exec.push_back(s);
     for (const auto& s : spec.access.write) policy.write.push_back(s);
     policy.connect = spec.access.connect;
+    policy.unix_sockets = spec.access.unix_sockets;
     policy.observe = spec.learn;
     return policy;
 }
@@ -499,8 +515,8 @@ std::string sandbox_refusal_hint(const std::string& script, const std::string& o
     for (const char* sign : kSigns) found = found || output.find(sign) != std::string::npos;
     if (!found) return "";
     return "\n\nNOTE: '" + script + "' runs in a sandbox, and a permission error is often the "
-           "sandbox refusing a file or a network port its manifest's `access:` block does not "
-           "grant — not file modes or settings. Only an administrator can change that (they can "
+           "sandbox refusing a file, a network port or a unix socket its manifest does not "
+           "grant (`access:`, `unix:`) — not file modes or settings. Only an administrator can change that (they can "
            "check with `funes script-learn " + script + " --user <name>`). Do not retry or look "
            "for another way: tell the person this, with the error above.";
 }

@@ -40,7 +40,21 @@ access:
   exec:    ["/srv/tools"]
   connect: [443, 8002]                 # TCP ports; absent = network unrestricted
 limits: {memory_mb: 512, pids: 32}     # cgroup limits (7.4), 0 = off
+unix: true                             # unix sockets (7.36); absent = denied
 ```
+
+`unix: true` is the one grant that is not about a path. Without it
+`socket(AF_UNIX)` fails with EACCES (seccomp; `socketpair` still works) and the
+child is not given `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`: Landlock
+does not gate connect() on a pathname socket before ABI 9, so a script that
+could create one could reach the user's systemd or D-Bus and run anything
+outside the sandbox (2026-12-17). With it the script holds the user session —
+the abstract-socket scope is lifted too — so give it only to a script that
+talks to systemd (`restart_unit`, `unit_status`, `system_health`). A script
+that plays sound through PulseAudio's socket (`speak`) needs it as well; that
+is a decision for the administrator, not a default. `funes script-run` prints
+`unix: granted` or `unix: denied`. Also accepted as `access: {unix: true}`,
+which is how an MCP server's `access:` block spells it.
 
 Everything else — `config/funes.local`, `memory.db`, another account's
 workspace, `/tmp` — is `Permission denied`. `funes script-run <name> --user

@@ -265,6 +265,7 @@ endif()
 # children — so this runs plainly. Prints SKIP on a kernel without Landlock.
 add_executable(test_sandbox test_sandbox.cpp)
 target_link_libraries(test_sandbox PRIVATE funes_core)
+target_compile_definitions(test_sandbox PRIVATE FUNES_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME sandbox COMMAND test_sandbox)
 
 add_executable(test_host test_host.cpp)

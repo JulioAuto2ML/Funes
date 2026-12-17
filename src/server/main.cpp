@@ -344,7 +344,9 @@ int main(int argc, char** argv) {
         std::vector<std::pair<std::string, std::string>> extra;
         for (const auto& [k, v] : env_vars.items())
             extra.emplace_back(k, v.is_string() ? v.get<std::string>() : v.dump());
-        return funes::proc::child_environment(extra);
+        // No session bus by default (7.36): a stdio server granted
+        // `access: {unix: true}` gets XDG_RUNTIME_DIR back from mcp_launch.cpp.
+        return funes::proc::child_environment(extra, /*session_bus=*/false);
     });
 
     // Agent YAML names checkout paths as ${FUNES_ROOT}; src/julio/register.cpp

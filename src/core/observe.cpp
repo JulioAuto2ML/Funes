@@ -606,7 +606,8 @@ Proposal propose(const std::vector<Access>& seen, const FoldContext& ctx) {
         if (a.op == "connect") {
             if (a.family == "unix") {
                 notes.insert("connects to unix socket " + substitute(a.path, ctx) +
-                             " — not restricted by Landlock up to ABI 6; reachable whenever its file is");
+                             " — needs `unix: true` (7.36: socket(AF_UNIX) is refused otherwise); "
+                             "that grants every unix socket the user can reach, systemd and D-Bus included");
             } else if (a.proto == "udp" && a.port != 0) {
                 udp_ports.insert(a.port);
             } else if (a.proto != "udp" && a.port != 0) {

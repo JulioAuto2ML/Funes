@@ -5,5 +5,6 @@ interpreter: python3
 effects: none
 admin_only: true
 timeout_seconds: 20
+unix: true        # systemctl --user talks to the user's systemd over its unix sockets (sandbox.h, 7.36)
 env:
   DATA_DIR: ${FUNES_ROOT}/data

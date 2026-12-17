@@ -468,6 +468,7 @@ int cmd_script_learn(const std::string& db_path, const std::string& scripts_dir,
     std::cerr << "[script-learn] " << name << " as " << username << ": " << seen.size()
               << " accesses (" << added << " new to " << log << "), sandbox "
               << (sandbox::enabled() ? "Landlock ABI " + std::to_string(sandbox::abi()) : std::string("off"))
+              << ", unix: " << (spec.access.unix_sockets ? "granted" : "denied")
               << (wide ? ", reads widened to /" : "") << "\n";
     return 0;
 }
@@ -504,7 +505,7 @@ int cmd_script_run(const std::string& db_path, const std::string& scripts_dir,
     std::cerr << "[script-run] " << name << " as " << username << ": "
               << (r.error ? "error" : "ok") << ", sandbox "
               << (sandbox::enabled() ? "Landlock ABI " + std::to_string(sandbox::abi()) : std::string("off"))
-              << "\n";
+              << ", unix: " << (spec.access.unix_sockets ? "granted" : "denied") << "\n";
     return r.error ? 1 : 0;
 }
 

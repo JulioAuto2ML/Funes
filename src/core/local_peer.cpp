@@ -11,17 +11,20 @@ namespace funes {
 
 namespace {
 
+// -1 when the parent cannot be read (the process is gone, /proc is not
+// there, the line is not the shape it should be) — which is not 0, the
+// answer for init and kernel threads.
 pid_t parent_of(pid_t pid, const std::string& proc_root) {
     std::ifstream f(proc_root + "/" + std::to_string(pid) + "/stat");
     std::string stat;
-    std::getline(f, stat);
+    if (!std::getline(f, stat)) return -1;
     // "pid (comm) state ppid …" — comm may hold spaces and parentheses.
     const size_t close = stat.rfind(')');
-    if (close == std::string::npos) return 0;
+    if (close == std::string::npos) return -1;
     std::istringstream rest(stat.substr(close + 2));
     std::string state;
-    pid_t ppid = 0;
-    rest >> state >> ppid;
+    pid_t ppid = -1;
+    if (!(rest >> state >> ppid) || ppid < 0) return -1;
     return ppid;
 }
 
@@ -56,17 +59,25 @@ std::string cgroup_of(pid_t pid, const std::string& proc_root) {
 
 bool is_own_child(pid_t peer, pid_t self, const std::string& service_cgroup,
                   const std::string& proc_root) {
+    // Fails closed (7.36): every case where "not a child" cannot be shown —
+    // no pid, an unreadable /proc entry (the peer already exited, hidepid, a
+    // changed layout), a chain that does not end — answers true, refused.
+    // Before, an unreadable stat read as "parent 0" and the walk ended with
+    // false: the peer was let in because the check could not see it.
     if (peer <= 0) return true;   // no pid to judge: refuse
     if (!service_cgroup.empty() && service_cgroup != "/") {
         const std::string cg = cgroup_of(peer, proc_root);
+        if (cg.empty()) return true;   // the cgroup cannot be read: cannot say it is not ours
         if (cg == service_cgroup || cg.rfind(service_cgroup + "/", 0) == 0) return true;
     }
     pid_t p = peer;
-    for (int depth = 0; depth < 64 && p > 1; ++depth) {
+    for (int depth = 0; depth < 64; ++depth) {
         if (p == self) return true;
+        if (p <= 1) return false;     // the chain ended at init without meeting the server
         p = parent_of(p, proc_root);
+        if (p < 0) return true;       // a link could not be read
     }
-    return false;
+    return true;                      // deeper than any real chain: refuse
 }
 
 std::string frame_local_message(const std::string& question, const std::string& input,

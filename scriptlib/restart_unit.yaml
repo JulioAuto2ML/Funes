@@ -7,6 +7,7 @@ run: restart_unit.py
 interpreter: python3
 effects: external
 admin_only: true
+unix: true        # systemctl --user talks to the user's systemd over its unix sockets (sandbox.h, 7.36)
 timeout_seconds: 90
 params:
   - name: unit

@@ -6,6 +6,7 @@ interpreter: python3
 effects: none        # reads systemd's state (effects.h)
 admin_only: true     # what runs on the machine is an administrator's business
 timeout_seconds: 20
+unix: true        # systemctl --user talks to the user's systemd over its unix sockets (sandbox.h, 7.36)
 params:
   - name: unit
     description: A user unit, e.g. whatsapp-bridge or funes. Omit for every service.

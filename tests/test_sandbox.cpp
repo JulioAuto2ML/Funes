@@ -25,6 +25,14 @@
 #include <netinet/in.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <csignal>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <yaml-cpp/yaml.h>
+#include <algorithm>
+#include <sys/wait.h>
+#include "script_library.h"
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -233,6 +241,236 @@ int test_script_gets_its_declared_access() {
     return 0;
 }
 
+
+// --- unix sockets (7.36) -----------------------------------------------------
+// The escape of 2026-12-17: a sandboxed script connected to the user's bus
+// under /run (Landlock does not gate connect() on a pathname socket before
+// ABI 9) and had systemd start a program outside every sandbox. These go
+// through the real trampoline, with a socket the test itself listens on.
+
+std::string probe_run(const funes::sandbox::Policy* policy, const std::vector<std::string>& args) {
+    std::vector<std::string> argv = {"/proc/self/exe", "_probe"};
+    argv.insert(argv.end(), args.begin(), args.end());
+    if (!policy) return funes::proc::run_argv(argv, kWs1, 10, 1024).output;
+    return funes::proc::run_argv(argv, kWs1, 10, 1024, {}, false, std::nullopt, *policy).output;
+}
+
+funes::sandbox::Policy probe_policy(bool unix_grant) {
+    funes::sandbox::Policy p = funes::sandbox::for_workspace(kWs1);
+    p.exec.push_back(self_dir());
+    p.unix_sockets = unix_grant;
+    return p;
+}
+
+struct Listener {
+    int fd = -1;
+    Listener(const std::string& path, bool abstract) {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        socklen_t len;
+        if (abstract) {
+            std::memcpy(a.sun_path + 1, path.data(), path.size());
+            len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + path.size());
+        } else {
+            std::strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
+            len = sizeof a;
+        }
+        if (bind(fd, reinterpret_cast<sockaddr*>(&a), len) != 0 || listen(fd, 4) != 0) {
+            std::cerr << "listener: " << std::strerror(errno) << "\n";
+            close(fd);
+            fd = -1;
+        }
+    }
+    ~Listener() { if (fd >= 0) close(fd); }
+};
+
+int test_unix_sockets_are_denied_by_default() {
+    const std::string path = (kBase / "s.sock").string();
+    Listener l(path, false);
+    CHECK(l.fd >= 0);
+    // Controls: without a policy both work, so a refusal below is the sandbox.
+    CHECK(probe_run(nullptr, {"unix"}) == "ok\n");
+    CHECK(probe_run(nullptr, {"unixconnect", path}) == "ok\n");
+    const auto denied = probe_policy(false);
+    CHECK(probe_run(&denied, {"unix"}) == "EACCES\n");                 // creating one is refused
+    CHECK(probe_run(&denied, {"unixconnect", path}) == "EACCES\n");    // so is reaching a listener
+    // socketpair is not filtered: both ends are the process's own.
+    CHECK(probe_run(&denied, {"socketpair"}) == "ok\n");
+    // Other families are untouched: TCP still works (no connect: list).
+    std::cout << "  ok: socket(AF_UNIX) is EACCES without the grant, socketpair is not\n";
+    return 0;
+}
+
+int test_unix_grant_allows_connect() {
+    const std::string path = (kBase / "granted.sock").string();
+    Listener l(path, false);
+    CHECK(l.fd >= 0);
+    const auto granted = probe_policy(true);
+    CHECK(probe_run(&granted, {"unix"}) == "ok\n");
+    CHECK(probe_run(&granted, {"unixconnect", path}) == "ok\n");
+    CHECK(probe_run(&granted, {"socketpair"}) == "ok\n");
+    // The grant is passed through the trampoline's own argv.
+    CHECK(std::find(funes::sandbox::trampoline_args(granted).begin(),
+                    funes::sandbox::trampoline_args(granted).end(), "--unix")
+          != funes::sandbox::trampoline_args(granted).end());
+    const auto none = probe_policy(false);
+    const auto args = funes::sandbox::trampoline_args(none);
+    CHECK(std::find(args.begin(), args.end(), "--unix") == args.end());
+    std::cout << "  ok: with the grant a child connects to a listener\n";
+    return 0;
+}
+
+int test_abstract_sockets_are_scoped() {
+    if (funes::sandbox::abi() < 6) {
+        std::cout << "  (abstract socket scope needs Landlock ABI 6 — SKIPPED, not tested)\n";
+        return 0;
+    }
+    const std::string name = "funes-test-abstract-" + std::to_string(getpid());
+    Listener l(name, true);
+    CHECK(l.fd >= 0);
+    CHECK(probe_run(nullptr, {"abstract", name}) == "ok\n");          // control
+    // Without the unix grant the seccomp rule answers first (socket() itself
+    // fails); the scope is what would stop a child that had a socket. Prove
+    // the scope on its own: grant unix, which lifts it, and expect success…
+    const auto granted = probe_policy(true);
+    CHECK(probe_run(&granted, {"abstract", name}) == "ok\n");
+    // …and with unix denied the child does not get as far as connecting.
+    const auto denied = probe_policy(false);
+    CHECK(probe_run(&denied, {"abstract", name}) == "EACCES\n");
+    // The scope alone, without the seccomp rule: a forked child restricts
+    // itself with nothing but LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET, creates
+    // the socket (nothing forbids that) and cannot connect to our listener.
+    const pid_t pid = fork();
+    if (pid == 0) {
+        struct { uint64_t fs, net, scoped; } attr{0, 0, 1};   // abstract unix scope
+        const long rs = syscall(444, &attr, sizeof attr, 0);
+        if (rs < 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(446, rs, 0) != 0) _exit(10);
+        const int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (s < 0) _exit(11);
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        std::memcpy(a.sun_path + 1, name.data(), name.size());
+        const int rc = connect(s, reinterpret_cast<sockaddr*>(&a),
+                               static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + name.size()));
+        _exit(rc != 0 && errno == EPERM ? 0 : 12);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    std::cout << "  ok: abstract sockets are out of reach without the grant, reachable with it\n";
+    return 0;
+}
+
+int test_signal_scope_survives_the_unix_grant() {
+    if (funes::sandbox::abi() < 6) {
+        std::cout << "  (signal scope needs Landlock ABI 6 — SKIPPED, not tested)\n";
+        return 0;
+    }
+    const std::string cmd = "kill -0 " + std::to_string(getpid());
+    CHECK(sh(cmd, false).exit_code == 0);
+    for (bool grant : {false, true}) {
+        funes::sandbox::Policy p = funes::sandbox::for_workspace(kWs1);
+        p.unix_sockets = grant;
+        const auto r = funes::proc::run_shell_command(cmd, kWs1, 10, 4096, std::nullopt, p);
+        CHECK(r.exit_code != 0);
+    }
+    std::cout << "  ok: a sandboxed child cannot signal the server, granted or not\n";
+    return 0;
+}
+
+int test_session_bus_variables() {
+    setenv("XDG_RUNTIME_DIR", "/run/user/65000", 1);
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/65000/bus", 1);
+    const std::string cmd = "echo \"[$XDG_RUNTIME_DIR][$DBUS_SESSION_BUS_ADDRESS][$LANG_X]\"";
+    // Unsandboxed callers (the guardian, the journal) keep what they had.
+    CHECK(funes::proc::run_shell_command(cmd, kWs1, 10, 4096).output.find("[/run/user/65000]") == 0);
+    funes::sandbox::Policy p = funes::sandbox::for_workspace(kWs1);
+    CHECK(funes::proc::run_shell_command(cmd, kWs1, 10, 4096, std::nullopt, p).output == "[][][]\n");
+    p.unix_sockets = true;
+    CHECK(funes::proc::run_shell_command(cmd, kWs1, 10, 4096, std::nullopt, p).output.find("[/run/user/65000]") == 0);
+    // And the filter itself: a manifest's `env:` can still set one on purpose.
+    const auto env = funes::proc::child_environment({{"XDG_RUNTIME_DIR", "/x"}}, false);
+    CHECK(std::find(env.begin(), env.end(), "XDG_RUNTIME_DIR=/x") != env.end());
+    for (const auto& e : funes::proc::child_environment({}, false))
+        CHECK(e.rfind("DBUS_SESSION_BUS_ADDRESS=", 0) != 0 && e.rfind("XDG_RUNTIME_DIR=", 0) != 0);
+    std::cout << "  ok: a child without the grant is not told where the user's bus is\n";
+    return 0;
+}
+
+int test_manifest_unix_field() {
+    const fs::path lib = kBase / "unixlib";
+    auto load = [&](const std::string& extra, funes::ScriptSpec& spec) {
+        write(lib / "t.sh", "#!/bin/sh\necho hi\n");
+        fs::permissions(lib / "t.sh", fs::perms::owner_all);
+        write(lib / "t.yaml", "description: x\nrun: t.sh\n" + extra);
+        spec = funes::ScriptSpec{};
+        return funes::load_script(lib.string(), "t", spec);
+    };
+    funes::ScriptSpec spec;
+    CHECK(load("", spec).empty() && !spec.access.unix_sockets);                       // absent: denied
+    CHECK(load("unix: false\n", spec).empty() && !spec.access.unix_sockets);
+    CHECK(load("unix: true\n", spec).empty() && spec.access.unix_sockets);
+    CHECK(funes::script_policy(spec, kWs1).unix_sockets);                              // carried into the policy
+    CHECK(load("access:\n  unix: true\n", spec).empty() && spec.access.unix_sockets);  // the MCP spelling
+    CHECK(!load("unix: maybe\n", spec).empty());                                       // not a bool: refused
+    CHECK(!load("unix: [1]\n", spec).empty());
+    CHECK(!load("access:\n  unix: 3\n", spec).empty());
+    // The shipped scripts: only the three that call systemctl have it.
+    for (const char* name : {"restart_unit", "unit_status", "system_health"}) {
+        funes::ScriptSpec s;
+        CHECK(funes::load_script(std::string(FUNES_SOURCE_DIR) + "/scriptlib", name, s).empty());
+        CHECK(s.access.unix_sockets);
+    }
+    for (const auto& name : funes::list_script_names(std::string(FUNES_SOURCE_DIR) + "/scriptlib")) {
+        if (name == "restart_unit" || name == "unit_status" || name == "system_health") continue;
+        funes::ScriptSpec s;
+        CHECK(funes::load_script(std::string(FUNES_SOURCE_DIR) + "/scriptlib", name, s).empty());
+        if (s.access.unix_sockets) { std::cerr << name << " has unix: true\n"; return 1; }
+    }
+    // An MCP server's access: block.
+    funes::sandbox::Policy mp;
+    CHECK(funes::parse_access(YAML::Load("{unix: true, read: [/srv]}"), "MCP server 'x'", mp).empty());
+    CHECK(mp.unix_sockets && mp.read.size() == 1);
+    funes::sandbox::Policy none;
+    CHECK(funes::parse_access(YAML::Load("{read: [/srv]}"), "MCP server 'x'", none).empty() && !none.unix_sockets);
+    CHECK(!funes::parse_access(YAML::Load("{unix: [a]}"), "MCP server 'x'", none).empty());
+    std::cout << "  ok: `unix:` parses (true/false/absent), bad values are refused\n";
+    return 0;
+}
+
+// Through run_script, end to end: the same script, with and without the grant.
+int test_script_unix_end_to_end() {
+    const fs::path lib = kBase / "unixscripts";
+    const std::string path = (kBase / "script.sock").string();
+    Listener l(path, false);
+    CHECK(l.fd >= 0);
+    const std::string body =
+        "import socket, sys\n"
+        "s = socket.socket(socket.AF_UNIX)\n"
+        "s.connect(sys.argv[1] if len(sys.argv) > 1 else '" + path + "')\n"
+        "print('connected')\n";
+    write(lib / "c.py", body);
+    for (const char* grant : {"", "unix: true\n"}) {
+        write(lib / (std::string("c") + (*grant ? "g" : "n") + ".py"), body);
+        write(lib / (std::string("c") + (*grant ? "g" : "n") + ".yaml"),
+              std::string("description: x\nrun: c") + (*grant ? "g" : "n") + ".py\ninterpreter: python3\n" + grant);
+    }
+    ToolRegistry reg;
+    register_script_tools(reg, (kBase / "workspace").string(), lib.string());
+    ToolContext one{"funes", "s", "", "", 1};
+    one.scripts = {"cn", "cg"};
+    auto no = reg.call("run_script", {{"name", "cn"}, {"arguments", json::object()}}, one);
+    CHECK(no.error);
+    CHECK(no.text.find("connected") == std::string::npos);
+    CHECK(no.text.find("Permission denied") != std::string::npos);
+    auto yes = reg.call("run_script", {{"name", "cg"}, {"arguments", json::object()}}, one);
+    CHECK(!yes.error);
+    CHECK(yes.text.find("connected") != std::string::npos);
+    std::cout << "  ok: run_script: the same script connects only with `unix: true`\n";
+    return 0;
+}
+
 int probe(int argc, char** argv) {
     const std::string what = argc > 2 ? argv[2] : "";
     int rc = -1;
@@ -245,6 +483,34 @@ int probe(int argc, char** argv) {
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         a.sin_port = htons(static_cast<uint16_t>(std::atoi(argv[3])));
         rc = connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    }
+    else if (what == "unix" || what == "unixconnect" || what == "abstract") {
+        // `unix`: only create the socket. `unixconnect PATH` / `abstract NAME`:
+        // create, then connect (to a pathname, or to \0NAME).
+        const int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (s < 0) rc = -1;
+        else if (what == "unix") rc = 0;
+        else {
+            sockaddr_un a{};
+            a.sun_family = AF_UNIX;
+            const std::string name = argc > 3 ? argv[3] : "";
+            socklen_t len;
+            if (what == "abstract") {
+                std::memcpy(a.sun_path + 1, name.data(), name.size());
+                len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+            } else {
+                std::strncpy(a.sun_path, name.c_str(), sizeof a.sun_path - 1);
+                len = sizeof a;
+            }
+            rc = connect(s, reinterpret_cast<sockaddr*>(&a), len);
+        }
+    } else if (what == "socketpair") {
+        int sv[2];
+        rc = socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+        if (rc == 0) {   // and it carries bytes
+            char c = 'x';
+            rc = (::write(sv[0], &c, 1) == 1 && ::read(sv[1], &c, 1) == 1) ? 0 : -1;
+        }
     }
     if (rc == 0) std::cout << "ok\n";
     else if (errno == EPERM) std::cout << "EPERM\n";
@@ -330,6 +596,13 @@ int main(int argc, char** argv) {
     failed += test_execute_shell_is_confined();
     failed += test_script_gets_its_declared_access();
     failed += test_mcp_server_is_confined();
+    failed += test_unix_sockets_are_denied_by_default();
+    failed += test_unix_grant_allows_connect();
+    failed += test_abstract_sockets_are_scoped();
+    failed += test_signal_scope_survives_the_unix_grant();
+    failed += test_session_bus_variables();
+    failed += test_manifest_unix_field();
+    failed += test_script_unix_end_to_end();
     fs::remove_all(kBase);
     if (failed) { std::cerr << failed << " test(s) failed\n"; return 1; }
     std::cout << "sandbox: all tests passed\n";

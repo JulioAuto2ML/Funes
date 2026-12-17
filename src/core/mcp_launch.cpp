@@ -3,6 +3,7 @@
 #include "cgroup.h"
 #include "sandbox.h"
 #include "tools/process_runner.h"
+#include <cstdlib>
 #include <iostream>
 
 namespace funes {
@@ -17,6 +18,7 @@ std::unique_ptr<mcp::stdio_client> make_stdio_client(
     policy.exec.insert(policy.exec.end(), srv.access.exec.begin(), srv.access.exec.end());
     policy.write.insert(policy.write.end(), srv.access.write.begin(), srv.access.write.end());
     policy.connect = srv.access.connect;
+    policy.unix_sockets = srv.access.unix_sockets;
     policy.observe = static_cast<bool>(on_observed);
 
     const std::string label = srv.name.empty() ? srv.command : srv.name;
@@ -26,6 +28,11 @@ std::unique_ptr<mcp::stdio_client> make_stdio_client(
         mcp::stdio_client::launch_plan plan;
         plan.argv = w->argv;
         if (!w->tmpdir.empty()) plan.env.emplace_back("TMPDIR", w->tmpdir);
+        // The environment filter drops the session bus's address (main.cpp);
+        // a server granted unix sockets is the one that is told it.
+        if (policy.unix_sockets)
+            for (const char* name : {"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"})
+                if (const char* v = std::getenv(name); v && *v) plan.env.emplace_back(name, v);
         plan.on_exit = [w, argv, agent_name, label, on_observed] {
             if (auto u = w->finish()) {
                 std::cerr << "[agent:" << agent_name << "] MCP server '" << label

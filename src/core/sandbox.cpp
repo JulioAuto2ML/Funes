@@ -18,6 +18,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -98,7 +99,16 @@ std::string add_path(int ruleset, const std::string& path, uint64_t access, uint
 // io_uring interface (much of the recent kernel CVE list), reading another
 // process's memory. EPERM rather than a kill: a program that probes for one
 // of these gets an answer it can handle.
-std::string install_seccomp() {
+//
+// And, unless `allow_unix`, socket(AF_UNIX, ...) with EACCES (7.36) — the
+// answer Landlock gives a path it refuses, which sandbox_refusal_hint knows.
+// Landlock cannot do this itself (no connect() rule for pathname sockets until
+// ABI 9), and a unix socket under /run is how a child reaches the user's
+// systemd and D-Bus. socketpair() is not filtered: both ends are the
+// process's own. x86_64 and aarch64 only, like the rest of the filter: socket
+// is a syscall of its own on both (no socketcall multiplexer), and the filter
+// refuses any other ABI outright.
+std::string install_seccomp(bool allow_unix) {
     static const int kDenied[] = {
         __NR_ptrace, __NR_mount, __NR_umount2, __NR_pivot_root,
         __NR_bpf, __NR_keyctl, __NR_add_key, __NR_request_key,
@@ -136,6 +146,15 @@ std::string install_seccomp() {
     f.push_back(BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1));
     f.push_back(BPF_STMT(BPF_RET | BPF_K, kDeny));
 #endif
+    if (!allow_unix) {
+        // seccomp_data.args[0] is 64 bits wide; the kernel reads the family as
+        // an int, so only the low word counts (both architectures are little-endian).
+        f.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(__NR_socket), 0, 4));
+        f.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])));
+        f.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 0, 1));
+        f.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EACCES & SECCOMP_RET_DATA)));
+        f.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)));
+    }
     for (int nr : kDenied) {
         f.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<uint32_t>(nr), 0, 1));
         f.push_back(BPF_STMT(BPF_RET | BPF_K, kDeny));
@@ -184,6 +203,7 @@ std::vector<std::string> trampoline_args(const Policy& p) {
     for (const auto& s : p.exec)  out.push_back("--rx=" + s);
     for (const auto& s : p.write) out.push_back("--rw=" + s);
     for (int port : p.connect)    out.push_back("--connect=" + std::to_string(port));
+    if (p.unix_sockets)           out.push_back("--unix");
     if (!p.stage.empty()) {
         out.push_back("--stage=" + p.stage);
         for (const auto& s : p.overlay) out.push_back("--overlay=" + s);
@@ -209,7 +229,11 @@ std::string apply(const Policy& p) {
     }
     if (v >= 6) {
         size = sizeof(RulesetAttr);
-        attr.scoped = kScopeAbstractUnix | kScopeSignal;
+        // Signals: always. Abstract unix sockets: unless the policy grants
+        // unix sockets — a `unix: true` child already holds the user's bus
+        // (pathname), so keeping this one would be a distinction without a
+        // difference, and D-Bus falls back to abstract addresses on some setups.
+        attr.scoped = kScopeSignal | (p.unix_sockets ? 0 : kScopeAbstractUnix);
     }
     const long rs = syscall(__NR_landlock_create_ruleset, &attr, size, 0);
     if (rs < 0) return std::string("landlock ruleset: ") + std::strerror(errno);
@@ -235,7 +259,7 @@ std::string apply(const Policy& p) {
         err = std::string("landlock restrict: ") + std::strerror(errno);
     close(ruleset);
     if (!err.empty()) return err;
-    return install_seccomp();
+    return install_seccomp(p.unix_sockets);
 }
 
 } // namespace funes::sandbox

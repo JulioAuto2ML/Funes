@@ -117,7 +117,12 @@ The tool system enforces security at multiple layers:
   Since 7.5 it is also a sandbox (`src/core/sandbox.h`): the kernel confines a
   script to its caller's workspace, its library directory and its manifest's
   `access:`, and `execute_shell` to the workspace; since 7.6 an MCP stdio
-  server to the system plus its own `access:` block (`mcp_launch.h`). Still: a script that takes a
+  server to the system plus its own `access:` block (`mcp_launch.h`). Since 7.36
+  none of them can create a unix socket unless the manifest says `unix: true`
+  (an MCP server: `access: {unix: true}`): seccomp answers `socket(AF_UNIX)` with
+  EACCES and the child's environment has no `XDG_RUNTIME_DIR` /
+  `DBUS_SESSION_BUS_ADDRESS` (`child_environment`'s `session_bus`), because
+  Landlock does not gate pathname connect() before ABI 9. Still: a script that takes a
   command or fetches code to run gives back most of what the split was for.
 - **Delegation**: Self-delegation and cycles refused, depth capped at 3 nested calls, failures detected
   and surfaced as errors (not content). The specialist runs as the delegating

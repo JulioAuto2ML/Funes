@@ -154,7 +154,16 @@ void close_fds_above_stdio() noexcept;
 //
 // Returned as "KEY=value" strings: the caller builds envp from them in the
 // parent, so the child does nothing between fork and exec but exec.
+//
+// `session_bus` false (7.36) also drops XDG_RUNTIME_DIR and
+// DBUS_SESSION_BUS_ADDRESS, which an `extra_env` entry can still set: the
+// variables that point a child at the user's bus. Defence in depth — what
+// stops a sandboxed child from connecting is the seccomp rule on
+// socket(AF_UNIX) (sandbox.h), which a `unix: true` grant lifts — so a child
+// that is not granted is not even told where the sockets are. run_argv and
+// run_shell_command pass false for a sandboxed run without the grant.
 std::vector<std::string> child_environment(
-    const std::vector<std::pair<std::string, std::string>>& extra_env = {});
+    const std::vector<std::pair<std::string, std::string>>& extra_env = {},
+    bool session_bus = true);
 
 } // namespace funes::proc
