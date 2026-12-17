@@ -48,7 +48,7 @@ void exec_or_throw(sqlite3* db, const char* sql) {
 }
 
 const char kColumns[] =
-    "id, user_id, agent, tool, args, session, origin, effect, status, result, created_at, decided_at, stage, triggers";
+    "id, user_id, agent, tool, args, session, origin, effect, status, result, created_at, decided_at, stage, triggers, job_id, job_name, notice";
 
 Proposal read_row(Stmt& s) {
     Proposal p;
@@ -68,6 +68,9 @@ Proposal read_row(Stmt& s) {
     p.stage      = s.col_text(12);
     p.triggers   = nlohmann::json::parse(s.col_text(13), nullptr, false);
     if (!p.triggers.is_array()) p.triggers = nlohmann::json::array();
+    p.job_id     = s.col_int64(14);
+    p.job_name   = s.col_text(15);
+    p.notice     = static_cast<int>(s.col_int64(16));
     return p;
 }
 
@@ -112,6 +115,17 @@ ProposalStore::ProposalStore(const std::string& db_path) {
         while (s.step()) if (s.col_text(1) == "triggers") has_triggers = true;
     }
     if (!has_triggers) exec_or_throw(db_, "ALTER TABLE proposals ADD COLUMN triggers TEXT NOT NULL DEFAULT ''");
+    // 7.35: the job a proposal came from, and whether its owner was told.
+    bool has_job = false;
+    {
+        Stmt s(db_, "PRAGMA table_info(proposals)");
+        while (s.step()) if (s.col_text(1) == "job_id") has_job = true;
+    }
+    if (!has_job) {
+        exec_or_throw(db_, "ALTER TABLE proposals ADD COLUMN job_id INTEGER NOT NULL DEFAULT 0");
+        exec_or_throw(db_, "ALTER TABLE proposals ADD COLUMN job_name TEXT NOT NULL DEFAULT ''");
+        exec_or_throw(db_, "ALTER TABLE proposals ADD COLUMN notice INTEGER NOT NULL DEFAULT 0");
+    }
 }
 
 ProposalStore::~ProposalStore() {
@@ -125,10 +139,12 @@ int64_t ProposalStore::now() const {
 int64_t ProposalStore::create(int64_t user_id, const std::string& agent, const std::string& tool,
                               const nlohmann::json& args, const std::string& session,
                               const std::string& origin, const std::string& effect,
-                              const std::string& stage, const nlohmann::json& triggers) {
+                              const std::string& stage, const nlohmann::json& triggers,
+                              int64_t job_id, const std::string& job_name) {
     std::lock_guard<std::mutex> lock(mu_);
-    Stmt s(db_, "INSERT INTO proposals (user_id, agent, tool, args, session, origin, effect, created_at, stage, triggers) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    Stmt s(db_, "INSERT INTO proposals (user_id, agent, tool, args, session, origin, effect, created_at, stage, triggers,"
+                " job_id, job_name, notice) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind_int64(1, user_id);
     s.bind_text(2, agent);
     s.bind_text(3, tool);
@@ -139,8 +155,30 @@ int64_t ProposalStore::create(int64_t user_id, const std::string& agent, const s
     s.bind_int64(8, now());
     s.bind_text(9, stage);
     s.bind_text(10, triggers.is_array() && !triggers.empty() ? funes::dump_safe(triggers) : std::string());
+    s.bind_int64(11, job_id);
+    s.bind_text(12, job_name);
+    s.bind_int64(13, job_id > 0 ? Notice::Pending : Notice::None);
     s.step();
     return sqlite3_last_insert_rowid(db_);
+}
+
+std::vector<Proposal> ProposalStore::pending_notices() {
+    std::lock_guard<std::mutex> lock(mu_);
+    Stmt s(db_, (std::string("SELECT ") + kColumns +
+                 " FROM proposals WHERE notice = 1 AND status = 'pending' AND created_at > ?"
+                 " ORDER BY id").c_str());
+    s.bind_int64(1, now() - kTtlSeconds);
+    std::vector<Proposal> out;
+    while (s.step()) out.push_back(read_row(s));
+    return out;
+}
+
+void ProposalStore::mark_noticed(int64_t id, int state) {
+    std::lock_guard<std::mutex> lock(mu_);
+    Stmt s(db_, "UPDATE proposals SET notice = ? WHERE id = ? AND notice = 1");
+    s.bind_int64(1, state);
+    s.bind_int64(2, id);
+    s.step();
 }
 
 std::optional<Proposal> ProposalStore::get(int64_t user_id, int64_t id) {

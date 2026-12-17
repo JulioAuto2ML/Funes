@@ -176,7 +176,14 @@ public:
     //   inherit        — a delegated run: the caller's taint and schedule
     //                    carry over, so reading an email in one agent and
     //                    sending in another is still a tainted send.
+    //                    With a job (7.35) the run also knows which job it is and
+    //                    what that job may do after reading outside content.
     void set_scheduled() { scheduled_ = true; }
+    void set_scheduled(int64_t job_id, const std::string& job_name,
+                       const std::vector<std::string>& allow) {
+        scheduled_ = true; job_id_ = job_id; job_name_ = job_name;
+        job_allow_ = allow; job_allow_set_ = true;
+    }
     void inherit(const ToolContext& caller);
 
     // Run a proposal the person approved, as this agent, for `perms` as they
@@ -208,6 +215,10 @@ private:
     std::set<std::string>                          mcp_own_data_;
 
     bool                  scheduled_ = false;
+    int64_t                  job_id_ = 0;          // 7.35, see ToolContext::job_id
+    std::string              job_name_;
+    std::vector<std::string> job_allow_;
+    bool                     job_allow_set_ = false;
     std::set<std::string> inherited_sources_;
     std::set<std::string> inherited_earlier_;
     // 7.33: the destinations the caller's run had seen (identifiers.h), and

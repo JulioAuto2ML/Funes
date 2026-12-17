@@ -90,6 +90,15 @@ struct ToolContext {
     // lets its host and external calls through, tainted or not, because
     // scheduling the job was the approval.
     bool scheduled = false;
+    // 7.35: which job a scheduled run is, and what it may do once it has read
+    // outside content (cron_jobs.allow, effects.h allow_covers). Set with
+    // `scheduled` by cron_runner, inherited by delegates. A scheduled run with
+    // no job (job_id 0, as in a test that only calls set_scheduled()) has no
+    // list and is as exempt as before.
+    int64_t                  job_id = 0;
+    std::string              job_name;
+    std::vector<std::string> job_allow;
+    bool                     job_allow_set = false;
     // Set by the gate for a staged call (staging.h): run_script runs the script
     // with its writable directories overlaid, the changes landing here.
     std::string stage_dir;

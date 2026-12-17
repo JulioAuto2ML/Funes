@@ -39,6 +39,12 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
 // "" for any other proposal.
 std::string trigger_lines(const Proposal& p, bool es);
 
+// 7.35: the WhatsApp text for a proposal a scheduled job made (`p.job_id`),
+// written by the code and marked as the system's: which job (name and #id),
+// what it wants to do (describe_call, whole), and how to answer. Nobody reads
+// a job's reply, so this is how its owner learns there is something to decide.
+std::string job_notice_text(const Proposal& p, bool es);
+
 // The ids of the memories an approval of `p` verifies (0 for none).
 std::vector<int64_t> trigger_memory_ids(const Proposal& p);
 

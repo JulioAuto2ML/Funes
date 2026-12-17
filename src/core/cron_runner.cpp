@@ -105,9 +105,12 @@ std::pair<bool, std::string> run_agent_job(const MemoryStore::CronJob& job,
             return {false, "FAILED — the job's owner is no longer permitted to use the "
                            "agent '" + target.name + "'"};
 
-        // Scheduling the job was the approval (effects.h): its sends and
-        // publishes do not wait for a person who is not there.
-        sub.set_scheduled();
+        // Scheduling the job was the approval of its task (effects.h): its
+        // sends and publishes do not wait for a person who is not there — until
+        // the run has read outside content, after which only what the job's
+        // `allow` list names runs on its own (7.35). The list travels with the
+        // run and into the agents it delegates to.
+        sub.set_scheduled(job.id, job.name, job.allow);
         std::string out = sub.run(task, session, job.user_id, perms,
                                   nullptr, {}, Persist::None);
         const bool ok = !funes::is_run_failure(out);

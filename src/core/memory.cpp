@@ -14,6 +14,7 @@
 // =============================================================================
 
 #include "memory.h"
+#include "effects.h"
 #include <cmath>
 #include <sstream>
 #include "sqlite3.h"
@@ -166,6 +167,12 @@ void MemoryStore::migrate() {
     add_column_if_missing(db_, "cron_jobs", "done_at", "INTEGER NOT NULL DEFAULT 0");
     // 7.32.2: failed scheduled runs of a one-shot, so it can retry, boundedly.
     add_column_if_missing(db_, "cron_jobs", "once_failures", "INTEGER NOT NULL DEFAULT 0");
+    // 7.35: what a job may do after its run has read outside content. The
+    // column's default is the legacy behaviour, and SQLite gives it to the rows
+    // that already exist — so a database from before 7.35 keeps every job
+    // working until the owner tightens it (`funes cron-allow`), and the
+    // statement is a no-op the second time.
+    add_column_if_missing(db_, "cron_jobs", "allow", "TEXT NOT NULL DEFAULT '[\"*\"]'");
 
     // The pre-4.0 unique constraint was UNIQUE(agent, text), which would make
     // one user storing a fact block every other user from storing it — and
@@ -1991,6 +1998,9 @@ MemoryStore::CronJob cron_job_from_row(Stmt& s) {
     job.once    = s.col_int64(16) != 0;
     job.done_at = s.col_int64(17);
     job.once_failures = s.col_int64(18);
+    // A blob that is not a list of well-formed keys allows nothing — never "*".
+    if (auto a = funes::parse_allow(s.col_text(19))) job.allow = std::move(*a);
+    else job.allow.clear();
     return job;
 }
 
@@ -2000,7 +2010,7 @@ MemoryStore::CronJob cron_job_from_row(Stmt& s) {
 constexpr const char* kCronJobColumns =
     "id, name, kind, agent, task, command, schedule, running, "
     "next_run_at, last_run_at, last_status, last_output, user_id, "
-    "script, script_args, require_tools, once, done_at, once_failures";
+    "script, script_args, require_tools, once, done_at, once_failures, allow";
 
 } // namespace
 
@@ -2008,8 +2018,8 @@ int64_t MemoryStore::create_cron_job(const CronJob& job) {
     std::lock_guard<std::mutex> lock(mu_);
     Stmt s(db_, R"sql(
         INSERT INTO cron_jobs(name, kind, agent, task, command, script, script_args,
-                              schedule, created_at, next_run_at, user_id, require_tools, once)
-        VALUES (?,?,?,?,?,?,?,?,strftime('%s','now'),?,?,?,?)
+                              schedule, created_at, next_run_at, user_id, require_tools, once, allow)
+        VALUES (?,?,?,?,?,?,?,?,strftime('%s','now'),?,?,?,?,?)
     )sql");
     s.bind_text(1, job.name);
     s.bind_text(2, job.kind);
@@ -2025,8 +2035,22 @@ int64_t MemoryStore::create_cron_job(const CronJob& job) {
     for (const auto& t : job.require_tools) req += (req.empty() ? "" : ",") + t;
     s.bind_text(11, req);
     s.bind_int64(12, job.once ? 1 : 0);
+    s.bind_text(13, funes::allow_to_json(job.allow));
     s.step();
     return sqlite3_last_insert_rowid(db_);
+}
+
+bool MemoryStore::set_cron_job_allow(int64_t user_id, int64_t id,
+                                     const std::vector<std::string>& allow) {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::string sql = "UPDATE cron_jobs SET allow = ? WHERE id = ?";
+    if (user_id >= 0) sql += " AND user_id = ?";
+    Stmt s(db_, sql.c_str());
+    s.bind_text(1, funes::allow_to_json(allow));
+    s.bind_int64(2, id);
+    if (user_id >= 0) s.bind_int64(3, user_id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
 }
 
 std::vector<MemoryStore::CronJob> MemoryStore::list_cron_jobs(int64_t user_id) {

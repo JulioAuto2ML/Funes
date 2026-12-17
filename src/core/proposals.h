@@ -45,9 +45,17 @@ struct Proposal {
     // Empty for a proposal made by the effects gate proper. Approving the
     // proposal verifies those memories (MemoryStore::verify_memories).
     nlohmann::json triggers = nlohmann::json::array();
+    // 7.35: the scheduled job whose run made this proposal (0 for none), and
+    // whether its owner still has to be told: nobody reads a job's reply.
+    int64_t        job_id = 0;
+    std::string    job_name;
+    int            notice = 0;  // Notice::*
     int64_t        created_at = 0;
     int64_t        decided_at = 0;
 };
+
+// Proposal::notice. Only a proposal a scheduled job made starts at Pending.
+namespace Notice { enum : int { None = 0, Pending = 1, Sent = 2, NoWhatsApp = 3 }; }
 
 class ProposalStore {
 public:
@@ -62,7 +70,14 @@ public:
                    const nlohmann::json& args, const std::string& session,
                    const std::string& origin, const std::string& effect,
                    const std::string& stage = "",
-                   const nlohmann::json& triggers = nlohmann::json::array());
+                   const nlohmann::json& triggers = nlohmann::json::array(),
+                   int64_t job_id = 0, const std::string& job_name = "");
+
+    // Proposals a scheduled job made whose owner has not been told yet, still
+    // pending and not expired, oldest first (proposal_notices.h sends them).
+    std::vector<Proposal> pending_notices();
+    // Records the outcome of telling the owner (Notice::Sent / NoWhatsApp).
+    void mark_noticed(int64_t id, int state);
 
     std::optional<Proposal> get(int64_t user_id, int64_t id);
 

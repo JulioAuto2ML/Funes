@@ -1,5 +1,6 @@
 // src/core/proposal_text.cpp — see proposal_text.h
 #include "proposal_text.h"
+#include "effects.h"
 #include "text_utils.h"
 #include "tool_log.h"
 #include <algorithm>
@@ -106,9 +107,22 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
                                                       : nlohmann::json::object();
             what = say("the script ", "el script ") + quoted(str(args, "script")) +
                    (a.empty() ? "" : " " + describe_args(a));
-        } else
+        } else {
             what = say("the agent ", "el agente ") + quoted(str(args, "agent")) +
                    say(" with the task ", " con la tarea ") + quoted(str(args, "task"));
+            // 7.35: what the job may do after it has read outside content — the
+            // `allow` argument, else its require_tools, which is what
+            // schedule_job stores when none is given. Shown whole: it is the
+            // part of this approval that bounds what the job can ever be made
+            // to do.
+            std::vector<std::string> allow;
+            const char* key = args.is_object() && args.contains("allow") ? "allow" : "require_tools";
+            if (args.is_object() && args.contains(key) && args[key].is_array())
+                for (const auto& k : args[key])
+                    if (k.is_string()) allow.push_back(k.get<std::string>());
+            what += say("; once it has read outside content it may only: ",
+                        "; tras leer contenido externo solo podrá: ") + describe_allow(allow, es);
+        }
         return say("schedule a job " + quoted(str(args, "name")) + " (" + str(args, "schedule") +
                        (once ? ", once" : "") + ", kind " + kind + ") that runs " + what,
                    "programar un job " + quoted(str(args, "name")) + " (" + str(args, "schedule") +
@@ -128,6 +142,23 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
     if (tool == "web_fetch")
         return say("fetch the page ", "abrir la página ") + str(args, "url");
     return tool + " " + describe_args(args);
+}
+
+std::string job_notice_text(const Proposal& p, bool es) {
+    auto say = [es](const std::string& en, const std::string& sp) { return es ? sp : en; };
+    const std::string n = std::to_string(p.id);
+    std::string out = say("🔔 Funes (system notice, not the model): the job ",
+                          "🔔 Funes (aviso del sistema, no del modelo): el job ") +
+                      quoted(p.job_name) + " (#" + std::to_string(p.job_id) + ")" +
+                      say(" read outside content and then tried something it is not allowed to do on its own. "
+                          "Proposal #" + n + ": ",
+                          " leyó contenido externo y después intentó algo que no tiene permitido hacer solo. "
+                          "Propuesta #" + n + ": ") +
+                      describe_call(p.tool, p.args, es) + ".\n" +
+                      say("Reply «approve " + n + "» to do it or «reject " + n + "» to drop it (it expires in 24 h).",
+                          "Respondé «aprobar " + n + "» para hacerlo o «rechazar " + n + "» para descartarlo (vence en 24 h).");
+    if (const std::string t = trigger_lines(p, es); !t.empty()) out += "\n" + t;
+    return out;
 }
 
 std::string trigger_lines(const Proposal& p, bool es) {

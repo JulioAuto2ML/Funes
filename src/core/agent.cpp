@@ -225,6 +225,18 @@ ToolResult FunesAgent::dispatch_tool(const std::string& name, const json& args,
         return {"The tool '" + name + "' is not available to the agent '" + cfg_.name +
                 "'. Continue without it, using only the tools you were given.", /*error=*/true};
 
+    // 7.35: a scheduled run — a cron job's, or one delegated from it, which
+    // inherits `scheduled` — never creates, cancels or runs jobs, nor creates
+    // an agent or a tool, tainted or not. A recoverable refusal, not a
+    // proposal: no job has a reason to, and nobody is there to approve at 07:00.
+    if (ctx.scheduled)
+        if (const std::string why = funes::scheduled_forbidden(name); !why.empty()) {
+            std::cerr << "[gate] agent " << cfg_.name << " user " << ctx.user_id << ": " << name
+                      << " refused — scheduled run" << (ctx.job_id ? " of job #" + std::to_string(ctx.job_id) : "")
+                      << "\n";
+            return {why, /*error=*/true};
+        }
+
     // Second check, after the schema filter in run(). Withholding a tool from
     // the schema stops the model seeing it; it does not stop the model
     // writing the call out as prose, which llm_client will rescue into a real
@@ -286,6 +298,24 @@ ToolResult FunesAgent::dispatch_tool(const std::string& name, const json& args,
             if (effect == funes::Effect::Host && name == "run_script" && defaults_.proposals
                 && funes::staging::available())
                 return stage(name, args, ctx);
+            return propose(name, args, ctx, effect);
+        }
+    }
+
+    // 7.35, the scheduled run's own gate. Scheduling the job approved its task,
+    // not what a page or an email it reads says; so once the run has read
+    // outside content, a host or external call that the job's `allow` list does
+    // not name waits for the owner, who is sent the proposal (proposal_notices.h)
+    // because nobody is watching. Before the first outside read nothing changes,
+    // and a job whose list is "*" keeps the old behaviour. The 7.33 and 7.34
+    // gates above stay exempt for scheduled runs.
+    if (ctx.scheduled && ctx.job_allow_set && ctx.provenance && ctx.provenance->acts_tainted()) {
+        const funes::Effect effect = effect_of(name, args);
+        if (funes::needs_approval(effect)
+            && !funes::allow_covers(ctx.job_allow, funes::call_keys(name, args))) {
+            if (const std::string refusal = refusal_before_gate(name, args, ctx);
+                !refusal.empty())
+                return {refusal, /*error=*/true};
             return propose(name, args, ctx, effect);
         }
     }
@@ -358,10 +388,26 @@ ToolResult FunesAgent::propose(const std::string& name, const json& args, const 
                 "Tell them what you would have done; do not try again.", /*error=*/true};
     }
     const int64_t id = defaults_.proposals->create(ctx.user_id, cfg_.name, name, args, ctx.session,
-                                                   read, funes::effect_name(effect));
+                                                   read, funes::effect_name(effect), "",
+                                                   nlohmann::json::array(),
+                                                   ctx.scheduled ? ctx.job_id : 0, ctx.job_name);
     std::cerr << "[gate] agent " << cfg_.name << " user " << ctx.user_id << ": " << what
               << " (" << funes::effect_name(effect) << ") → proposal #" << id
-              << ", after reading " << read << "\n";
+              << ", after reading " << read
+              << (ctx.scheduled && ctx.job_id ? " (scheduled job #" + std::to_string(ctx.job_id) +
+                                                   ", not in its allow list)" : "") << "\n";
+    if (ctx.scheduled) {
+        // Nobody reads this run's reply: the owner is sent the proposal itself,
+        // in the code's words (proposal_notices.h), and the run goes on.
+        ToolResult sr{"NOT RUN YET — proposed as #" + std::to_string(id) + ". This scheduled job has read outside content (" +
+                      read + "), and " + what + " is not something this job is allowed to do after that, so it waits "
+                      "for the owner's approval; the system sends them the proposal. What it does: " +
+                      funes::describe_call(name, args, false) + ". It was not done. Do not call " + name +
+                      " again for this, do not say it was done, and finish the rest of your task without it.",
+                      /*error=*/false};
+        sr.proposal_id = id;
+        return sr;
+    }
     ToolResult r{"NOT RUN YET — proposed as #" + std::to_string(id) + ". This run has read outside content (" +
                  read + "), so " + what + " waits for the person's approval before anything happens. "
                  "What it does: " + funes::describe_call(name, args, false) + ". The person will see that line, "
@@ -521,6 +567,8 @@ ToolResult FunesAgent::stage(const std::string& name, const json& args, const To
 
 void FunesAgent::inherit(const ToolContext& caller) {
     scheduled_ = caller.scheduled;
+    job_id_ = caller.job_id; job_name_ = caller.job_name;
+    job_allow_ = caller.job_allow; job_allow_set_ = caller.job_allow_set;
     if (caller.provenance) {
         inherited_sources_ = caller.provenance->sources;
         inherited_earlier_ = caller.provenance->earlier;
@@ -612,6 +660,8 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
     ctx.provenance->urls = inherited_urls_;
     if (!delegated_ && !scheduled_) ctx.provenance->note_person(user_message);
     ctx.scheduled = scheduled_;
+    ctx.job_id = job_id_; ctx.job_name = job_name_;
+    ctx.job_allow = job_allow_; ctx.job_allow_set = job_allow_set_;
 
     // 1. Recall relevant memories and surface them to the UI.
     std::string memory_block;
@@ -1532,7 +1582,12 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
             // means that script succeeded and not merely that some script did.
             // A call refused here without running (budget, repeat) is not a
             // failure of the tool and leaves the record alone (record_call).
-            funes::record_call(satisfied, keys, !refused && !duplicate, result.error);
+            // A call that was only proposed did not happen (7.35): in a scheduled
+            // run, whose reminder or newsletter then ends FAILED rather than "ok"
+            // for a send nobody has approved. An interactive run's proposal is
+            // the answer it gives the person, who is there to approve it.
+            funes::record_call(satisfied, keys, !refused && !duplicate,
+                               result.error || (ctx.scheduled && result.proposal_id != 0));
 
             // answer_from_tool: this tool's own result IS the final answer —
             // skip the completion call that would otherwise have the model

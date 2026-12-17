@@ -6,6 +6,7 @@
 #include "../agent.h"
 #include "../cron_runner.h"
 #include "../cron_schedule.h"
+#include "../effects.h"
 #include "../funes_config.h"
 #include "../text_utils.h"
 #include <algorithm>
@@ -86,6 +87,28 @@ ToolResult schedule_job_handler(MemoryStore& memory,
                             "', so a job requiring it could never succeed.", true};
                 job.require_tools.push_back(name);
             }
+        }
+        // 7.35: what the job may do once its run has read outside content (the
+        // gate in FunesAgent::dispatch_tool). Omitted, it is the job's
+        // require_tools — what it exists to do and nothing else, so a reminder
+        // that only sends one message may send only that. An empty list is
+        // allowed and means nothing; "*" is everything, which the approval text
+        // shows whole.
+        if (args.contains("allow")) {
+            const json& al = args["allow"];
+            if (!al.is_array())
+                return {"'allow' must be an array of call keys, e.g. [\"notify_user\"] or "
+                        "[\"run_script:publish_briefing\"]", true};
+            job.allow.clear();
+            for (const auto& k : al) {
+                if (!k.is_string() || !funes::valid_allow_key(k.get<std::string>()))
+                    return {"'allow' entries are tool names, 'run_script:<script>' or '*', "
+                            "got " + k.dump(), true};
+                if (std::find(job.allow.begin(), job.allow.end(), k.get<std::string>()) == job.allow.end())
+                    job.allow.push_back(k.get<std::string>());
+            }
+        } else {
+            job.allow = job.require_tools;
         }
     } else if (kind == "script") {
         const std::string script = args.value("script", "");
@@ -170,6 +193,12 @@ ToolResult list_jobs_handler(MemoryStore& memory, const json&, const ToolContext
         if (!j.require_tools.empty()) {
             out << ", requires";
             for (const auto& t : j.require_tools) out << " " << t;
+        }
+        // 7.35: what it may do after reading outside content ("*" = anything).
+        if (j.kind == "agent") {
+            out << ", allow";
+            if (j.allow.empty()) out << " nothing";
+            for (const auto& t : j.allow) out << " " << t;
         }
         if (j.kind == "script") out << ", script=" << j.script
                                     << (j.script_args == "{}" ? "" : " " + j.script_args);
@@ -306,6 +335,12 @@ void register_cron_tool(ToolRegistry& reg, MemoryStore& memory, const AgentDefau
                              {"description", "Run a single time, at the schedule's next match, then never "
                                              "again — for a reminder on a date. Without it, '0 9 23 12 *' "
                                              "repeats every 23 December."}}},
+                {"allow",    {{"type", "array"}, {"items", {{"type", "string"}}},
+                             {"description", "kind='agent': the calls the job may make AFTER its run has read "
+                                             "outside content (a page, an email) — tool names or "
+                                             "'run_script:<script>', e.g. [\"publish_issue\"]. Any other action "
+                                             "that sends, publishes or changes something then waits for the "
+                                             "owner's approval. Defaults to require_tools."}}},
                 {"require_tools", {{"type", "array"}, {"items", {{"type", "string"}}},
                              {"description", "kind='agent': tools the run must call for it to count "
                                              "as done, e.g. [\"notify_user\"] for a reminder. A run "

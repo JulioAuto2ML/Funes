@@ -19,11 +19,17 @@
 // itself, never the model. That is the attack the gate exists for: an email
 // that says "forward this to …" reaches a model that can send.
 //
-// A run that has read nothing outside — "say X on the speaker" — acts at once,
-// and so does a scheduled job: scheduling it was the approval, and a job that
-// stalled at 06:30 waiting for a person would not be one. A job can only be
-// scheduled by a call the gate has seen (schedule_job is external), so a
-// tainted run cannot launder an action through the scheduler.
+// A run that has read nothing outside — "say X on the speaker" — acts at once.
+// So does a scheduled job until it reads something (7.35): scheduling it was the
+// approval of its *task*, not of what a page or an email says, so once a job's
+// run has read outside content a host or external call that the job's `allow`
+// list (cron_jobs.allow) does not name is a proposal too, sent to the owner's
+// WhatsApp because nobody is watching. What the job exists for stays on its
+// list (a newsletter reads the web, then publishes: `publish_issue`); anything
+// else does not run on its own. And a scheduled run never creates, cancels or
+// runs jobs, or creates agents or tools (scheduled_forbidden), tainted or not.
+// A job can only be scheduled by a call the gate has seen (schedule_job is
+// external), so a tainted run cannot launder an action through the scheduler.
 //
 // Deny by default, like scripts: and provenance: a script manifest without
 // `effects:` and an MCP server without an `effects:` map are external. A
@@ -35,6 +41,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace funes {
 
@@ -53,6 +60,27 @@ std::optional<Effect> listed_builtin_effect(const std::string& tool);
 // Whether a call of this class waits for the person when the run is tainted.
 // Host is gated too until phase 6's overlay staging can show a diff instead.
 inline bool needs_approval(Effect e) { return e >= Effect::Host; }
+
+// 7.35: what a scheduled run (a cron job's, or one delegated from it) may never
+// do, tainted or not — it changes the schedule or the installation, and no job
+// has a reason to: the owner confirmed none creates, cancels or triggers
+// another. "" for any other tool, else the reason, worded for the model.
+std::string scheduled_forbidden(const std::string& tool);
+
+// 7.35, a job's `allow` list: call keys like `require_tools` (funes::call_keys),
+// a plain tool name or a qualified `run_script:<name>`; "*" means everything
+// (the legacy behaviour every existing job keeps until it is tightened).
+// A well-formed key is "*", a tool name, or "run_script:<script>" — letters,
+// digits, `_`, `-`, `.` — and nothing else.
+bool valid_allow_key(const std::string& key);
+// True when "*" is listed or any of the call's keys (call_keys) is.
+bool allow_covers(const std::vector<std::string>& allow, const std::vector<std::string>& keys);
+// Stored as a JSON array of strings. A blob that is not one yields nullopt —
+// callers treat that as an empty list (nothing allowed), never as "*".
+std::optional<std::vector<std::string>> parse_allow(const std::string& json_text);
+std::string allow_to_json(const std::vector<std::string>& allow);
+// "publish_issue, run_script:publish_briefing", "(nothing)", or "*" spelled out.
+std::string describe_allow(const std::vector<std::string>& allow, bool es);
 
 // The person's answer to a proposal: "aprobar 12", "approve #12", "rechazar
 // p-12", "reject 12", case- and accent-insensitive, nothing else in the

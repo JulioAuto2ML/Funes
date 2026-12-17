@@ -565,6 +565,13 @@ public:
         bool        once = false;
         int64_t     done_at = 0;
         int64_t     once_failures = 0;
+        // 7.35, kind=agent: the call keys (funes::call_keys, like require_tools)
+        // this job may make *after its run has read outside content*; any other
+        // host/external call then becomes a proposal sent to the owner
+        // (effects.h). {"*"} is everything — what every job that existed
+        // before 7.35 keeps until `funes cron-allow` tightens it. Empty is
+        // nothing: a reminder that only sends one message lists notify_user.
+        std::vector<std::string> allow = {"*"};
     };
 
     // Returns the new job's id.
@@ -574,6 +581,11 @@ public:
     std::vector<CronJob> list_cron_jobs(int64_t user_id);
 
     bool delete_cron_job(int64_t user_id, int64_t id);
+
+    // Replaces a job's `allow` list (7.35; `funes cron-allow`). user_id < 0 is
+    // the admin path; otherwise the owner predicate is on the UPDATE. False
+    // when no such job (for that owner).
+    bool set_cron_job_allow(int64_t user_id, int64_t id, const std::vector<std::string>& allow);
 
     // Replaces a job's schedule and its next fire time together — the runner
     // reads `schedule` only after a run, so changing one without the other
