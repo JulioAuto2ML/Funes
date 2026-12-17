@@ -302,6 +302,21 @@ void MemoryStore::migrate() {
     add_column_if_missing(db_, "turns", "origin", "TEXT NOT NULL DEFAULT ''");
     add_column_if_missing(db_, "session_summaries", "origin", "TEXT NOT NULL DEFAULT ''");
 
+    // ── 7.37: the merge prompt, stored as a memory ───────────────────────────
+    // The consolidation merge never validated the model's reply, and 7 of the
+    // 27 live `consolidated` rows on yoda were the prompt echoed back. Archive
+    // (never delete) what is still live; idempotent, matches nothing after.
+    {
+        Stmt s(db_, "UPDATE memories SET archived = 1 WHERE source = 'consolidated' "
+                    "AND archived = 0 AND superseded_by IS NULL "
+                    "AND text LIKE 'These notes were stored separately%'");
+        s.step();
+        const int n = sqlite3_changes(db_);
+        if (n > 0)
+            std::cerr << "[memory] archived " << n << " consolidated memor"
+                      << (n == 1 ? "y" : "ies") << " that echoed the merge prompt\n";
+    }
+
     // ── 5.0: connected memories ───────────────────────────────────────────────
     // Links between memories. ON DELETE CASCADE matters more than it looks:
     // memory ids are recycled by SQLite, so a dangling link does not merely
@@ -480,10 +495,9 @@ void MemoryStore::insert_vector(int64_t user_id, int64_t memory_id,
     // DELETE then INSERT, not INSERT OR REPLACE: a vec0 table with a PARTITION
     // KEY rejects the replace with "UNIQUE constraint failed on v primary key"
     // when the row already exists. The only caller that hits an existing row
-    // is consolidation re-vectorising a merged memory, so the symptom was a
-    // merged memory silently losing its embedding — recall quietly dropping
-    // to keyword for exactly the rows consolidation had just decided were the
-    // important ones. Verified against sqlite-vec directly.
+    // was a row being re-vectorised, and the symptom was a memory silently
+    // losing its embedding — recall quietly dropping to keyword for it.
+    // Verified against sqlite-vec directly.
     {
         Stmt del(db_, "DELETE FROM vec_memories WHERE memory_id = ?");
         del.bind_int64(1, memory_id);
@@ -1272,8 +1286,6 @@ int MemoryStore::prune_stale(const ConsolidationOptions& opt) {
 
     // source='user' is protected: an explicit `remember` call is a decision,
     // not a byproduct, and age says nothing about whether it still matters.
-    // Consolidated rows are protected for the same reason — they were merged
-    // deliberately, and re-merging then deleting would lose the fact entirely.
     std::string sql =
         "SELECT id FROM memories WHERE source = 'auto' AND recall_count = 0 "
         "AND created_at <= datetime('now', ?)";   // <= so days=0 means "any age"
@@ -1306,183 +1318,25 @@ int MemoryStore::prune_stale(const ConsolidationOptions& opt) {
 }
 
 MemoryStore::ConsolidationReport MemoryStore::consolidate(
-    const MergeFn& merge, const ConsolidationOptions& opt) {
+    const ConsolidationOptions& opt) {
     ConsolidationReport report;
 
-    // Consolidating "every user" means consolidating each user's pool in turn,
-    // never one pool spanning accounts: two people stating the same fact are
-    // two facts, and handing both to the model would write one person's
-    // wording into the other's memory.
+    // "Every user" means each user's pool in turn, never one pass spanning
+    // accounts.
     if (opt.user_id < 0) {
         for (int64_t uid : user_ids_with_memories()) {
             ConsolidationOptions per_user = opt;
             per_user.user_id = uid;
-            ConsolidationReport r = consolidate(merge, per_user);
-            report.clusters_seen += r.clusters_seen;
-            report.merged       += r.merged;
-            report.pruned       += r.pruned;
-            report.kept         += r.kept;
+            ConsolidationReport r = consolidate(per_user);
+            report.pruned   += r.pruned;
+            report.archived += r.archived;
         }
         return report;
     }
 
-    // Step 1 — near-duplicate merge. Needs vectors: in keyword-only mode there
-    // is nothing to cluster on, so this is skipped and only the prune runs.
-    if (merge && semantic_available() && dim_ != 0) {
-        std::vector<int64_t> candidates;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            std::string sql = "SELECT m.id FROM memories m "
-                              "JOIN vec_memories v ON v.memory_id = m.id "
-                              "WHERE m.user_id = ? AND m.superseded_by IS NULL "
-                              "AND m.archived = 0";
-            if (!opt.agent.empty()) sql += " AND m.agent = ?";
-            sql += " ORDER BY m.id";
-            Stmt s(db_, sql.c_str());
-            s.bind_int64(1, opt.user_id);
-            if (!opt.agent.empty()) s.bind_text(2, opt.agent);
-            while (s.step()) candidates.push_back(s.col_int64(0));
-        }
-
-        std::set<int64_t> claimed;
-        for (int64_t seed : candidates) {
-            if (report.clusters_seen >= static_cast<int>(opt.max_clusters)) break;
-            if (claimed.count(seed)) continue;
-
-            // Neighbours of `seed` above the similarity floor, same agent.
-            std::vector<Memory> cluster;
-            {
-                std::lock_guard<std::mutex> lock(mu_);
-                std::vector<float> vec;
-                {
-                    Stmt s(db_, "SELECT embedding FROM vec_memories WHERE memory_id = ?");
-                    s.bind_int64(1, seed);
-                    if (!s.step()) continue;
-                    vec = s.col_floats(0);
-                }
-                if (vec.empty() || static_cast<int>(vec.size()) != dim_) continue;
-
-                Stmt s(db_, R"sql(
-                    SELECT m.id, m.agent, m.text, m.source, m.created_at, v.distance,
-                           m.tainted, m.superseded_by IS NULL AND m.archived = 0
-                    FROM vec_memories v
-                    JOIN memories m ON m.id = v.memory_id
-                    WHERE v.user_id = ? AND v.embedding MATCH ? AND v.k = 8
-                    ORDER BY v.distance
-                )sql");
-                s.bind_int64(1, opt.user_id);
-                s.bind_blob(2, vec.data(), vec.size() * sizeof(float));
-
-                std::string seed_agent;
-                while (s.step()) {
-                    Memory m;
-                    m.id         = s.col_int64(0);
-                    m.agent      = s.col_text(1);
-                    m.text       = s.col_text(2);
-                    m.source     = s.col_text(3);
-                    m.created_at = s.col_text(4);
-                    m.score      = 1.0 - s.col_double(5);
-                    m.tainted    = s.col_int64(6) != 0;
-                    if (m.id == seed) seed_agent = m.agent;
-                    // Merging a retired memory into a live one would bring it back.
-                    if (s.col_int64(7) == 0) continue;
-                    if (claimed.count(m.id)) continue;
-                    if (m.score < opt.min_similarity) continue;
-                    cluster.push_back(std::move(m));
-                }
-                // Cross-agent near-duplicates are not duplicates: the same
-                // sentence means different things in two agents' histories.
-                cluster.erase(std::remove_if(cluster.begin(), cluster.end(),
-                                             [&](const Memory& m) { return m.agent != seed_agent; }),
-                              cluster.end());
-            }
-
-            if (cluster.size() < 2) continue;
-            ++report.clusters_seen;
-            for (const auto& m : cluster) claimed.insert(m.id);
-
-            std::vector<std::string> texts;
-            for (const auto& m : cluster) texts.push_back(m.text);
-
-            std::string merged;
-            try {
-                merged = merge(texts);
-            } catch (const std::exception& e) {
-                // A failed merge call must not abort the run: the cluster is
-                // untouched and the next run will see it again.
-                std::cerr << "[memory] consolidation merge failed: " << e.what() << "\n";
-                continue;
-            }
-            if (merged.empty() || merged.rfind("KEEP ALL", 0) == 0) {
-                ++report.kept;
-                continue;
-            }
-
-            std::vector<float> merged_vec;
-            const bool have_vec = try_embed(merged, merged_vec);  // outside the lock
-
-            std::lock_guard<std::mutex> lock(mu_);
-            try {
-                exec_or_throw(db_, "BEGIN IMMEDIATE");
-                int64_t new_id = 0;
-                {
-                    // A merge inherits taint from any of its parts: rewording a
-                    // page's claim alongside the person's own does not make it
-                    // theirs.
-                    const bool any_tainted = std::any_of(cluster.begin(), cluster.end(),
-                        [](const Memory& m) { return m.tainted; });
-                    Stmt s(db_, "INSERT OR IGNORE INTO memories"
-                                "(user_id, agent, text, source, origin, tainted) "
-                                "VALUES(?,?,?,'consolidated','consolidated',?)");
-                    s.bind_int64(1, opt.user_id);
-                    s.bind_text(2, cluster.front().agent);
-                    s.bind_text(3, merged);
-                    s.bind_int64(4, any_tainted ? 1 : 0);
-                    s.step();
-                    new_id = sqlite3_last_insert_rowid(db_);
-                    if (sqlite3_changes(db_) == 0) {
-                        // The merged sentence already exists verbatim: keep the
-                        // existing row and still drop the originals.
-                        Stmt e(db_, "SELECT id FROM memories WHERE user_id=? AND agent=? "
-                                    "AND text=?");
-                        e.bind_int64(1, opt.user_id);
-                        e.bind_text(2, cluster.front().agent);
-                        e.bind_text(3, merged);
-                        if (e.step()) new_id = e.col_int64(0);
-                    }
-                }
-                for (const auto& m : cluster) {
-                    if (m.id == new_id) continue;
-                    Stmt v(db_, "DELETE FROM vec_memories WHERE memory_id = ?");
-                    v.bind_int64(1, m.id);
-                    v.step();
-                    Stmt d(db_, "DELETE FROM memories WHERE id = ?");
-                    d.bind_int64(1, m.id);
-                    d.step();
-                }
-                exec_or_throw(db_, "COMMIT");
-                report.merged += static_cast<int>(cluster.size());
-
-                // Outside the transaction on purpose: a missing vector is
-                // recoverable (backfill_embeddings picks it up), a half-applied
-                // merge is not.
-                if (have_vec) {
-                    try { insert_vector(opt.user_id, new_id, merged_vec); }
-                    catch (const std::exception& e) {
-                        std::cerr << "[memory] merged-vector insert failed for " << new_id
-                                  << ": " << e.what() << "\n";
-                    }
-                }
-            } catch (const std::exception& e) {
-                sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
-                std::cerr << "[memory] consolidation cluster rolled back: " << e.what() << "\n";
-            }
-        }
-    }
-
-    // Step 2 — prune. Runs with or without an embedder.
+    // Step 1 — prune. Runs with or without an embedder.
     report.pruned = prune_stale(opt);
-    // Step 3 — archive what no reply ever drew on.
+    // Step 2 — archive what no reply ever drew on.
     report.archived = archive_uncited(opt);
     return report;
 }

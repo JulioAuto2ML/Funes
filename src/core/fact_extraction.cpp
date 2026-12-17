@@ -37,7 +37,7 @@ const json& fact_schema() {
 
 namespace {
 
-// Blunt on purpose, like merge_memories in main.cpp: this runs
+// Blunt on purpose: this runs
 // unattended against a local model, and every hedge it is allowed becomes a
 // stored memory. The rules are the defects in docs/memory-plan.md, in order:
 // no exchanges, no meta, no negatives, no relative dates.

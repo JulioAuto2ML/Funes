@@ -232,11 +232,13 @@ before changing anything there:
   any write -- a pre-4.0 table makes that a failed prepare, which throws and
   takes the agent run with it.
 - `insert_vector` deletes then inserts. vec0 with a partition key rejects
-  `INSERT OR REPLACE` on an existing row, and the only caller that hits one is
-  consolidation re-vectorising a merged memory.
+  `INSERT OR REPLACE` on an existing row (a row being re-vectorised).
 
 Background work that has no request to take an identity from carries its own:
-cron jobs record their owner and the runner adopts it; consolidation iterates
+cron jobs record their owner and the runner adopts it; consolidation (prune and archive, no
+model; the near-duplicate merge was removed in 7.37 -- fact extraction already
+drops restatements at 0.85 cosine, and the merge hard-deleted originals, ignored
+`source` and stored an unvalidated reply, sometimes its own prompt) iterates
 one user's pool at a time.
 
 ## What a run leaves behind (`Persist`)

@@ -26,11 +26,11 @@ Everything runs in a single `funes` binary.
      in a loop rather than making one capped call, and retries on a slow timer
      while the embedding endpoint is unreachable -- see the note below
    - Result pruning (sweeps expired tool results)
-   - Memory consolidation (merges near-duplicates, prunes stale auto-memories)
+   - Memory consolidation (prunes stale auto-memories, archives never-cited ones; no model call since 7.37)
    - Link backfill (on by default since 7.0)
    - Cron runner (polls for due scheduled jobs)
 
-   Consolidation and the link backfill call `funes::load::wait_until_quiet()`
+   The link backfill calls `funes::load::wait_until_quiet()`
    (`src/core/busy_gate.h`) before *each* model call: no agent run in flight
    and CPU/IO pressure (`/proc/pressure`) under 20%, or 30 minutes of waiting,
    whichever comes first. A chat arriving mid-pass waits behind one judgment,

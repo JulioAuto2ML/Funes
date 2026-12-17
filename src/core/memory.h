@@ -302,57 +302,39 @@ public:
     // extracted comes back. The facts extracted from them stay. Returns rows.
     int unarchive_migrated(int64_t user_id);
 
-    // ── Consolidation (offline reflection pass) ───────────────────────────────
-    // remember() never merges and never forgets: near-duplicates accumulate and
-    // recall precision decays. consolidate() is the periodic cleanup — merge
-    // near-identical memories, drop auto-captured ones nobody ever recalled.
-    // No importance scores, no activation graph: just the two operations with
-    // a measurable payoff and no new model-facing surface.
-
-    // Given a cluster of near-identical memory texts, return one merged
-    // sentence — or a string starting with "KEEP ALL" to leave them alone.
-    // Throwing is allowed and safe: that cluster is skipped, the run goes on.
-    using MergeFn = std::function<std::string(const std::vector<std::string>&)>;
+    // ── Consolidation (offline cleanup pass) ──────────────────────────────────
+    // remember() never forgets: stale auto-captured memories accumulate and
+    // recall precision decays. consolidate() is the periodic cleanup — drop
+    // auto-captured memories nobody ever recalled (step 1), archive extracted
+    // ones no reply ever drew on (step 2). It no longer merges near-duplicates
+    // (removed in 7.37): fact extraction drops a restatement at 0.85 cosine
+    // since 7.2, so there was nothing left from people to merge, and the merge
+    // hard-deleted originals (losing *when* a repeated event happened and the
+    // collector's preceded_by links), ignored `source`, and stored the model's
+    // reply unvalidated — sometimes its own prompt.
 
     struct ConsolidationOptions {
-        // Which user's pool to consolidate. Merging is always within one user:
-        // two accounts stating the same fact are two facts, and handing both
-        // to the model to merge would write one user's wording into the
-        // other's memory. <0 means "every user, one pool at a time".
+        // Which user's pool to clean. <0 means "every user, one pool at a time".
         int64_t     user_id = -1;
         std::string agent;                  // empty = every agent
-        double      min_similarity = 0.92;  // cosine; below this they're distinct facts
-        int         prune_after_days = 30;  // age threshold for step 2; <0 disables it
-        // Step 3 (7.3): `extracted` and `auto` memories never cited by a
+        int         prune_after_days = 30;  // age threshold for step 1; <0 disables it
+        // Step 2 (7.3): `extracted` and `auto` memories never cited by a
         // reply (citation.h) and not linked to anything, older than this,
         // are archived — kept, out of recall. Not judged at all until
         // citations have been counted for this long (meta `cited_since`), so
         // an upgrade does not archive a pool that had no chance to be cited.
         // <0 disables it.
         int         archive_uncited_after_days = 90;
-        size_t      max_clusters = 20;      // cap LLM calls per run; the next run continues
     };
 
     struct ConsolidationReport {
-        int clusters_seen = 0;  // near-duplicate clusters found
-        int merged        = 0;  // memories replaced by a merged row
-        int pruned        = 0;  // stale, never-recalled auto memories deleted
-        int archived      = 0;  // never-cited extracted/auto memories archived (step 3)
-        int kept          = 0;  // clusters the merge function declined to merge
+        int pruned   = 0;  // stale, never-recalled auto memories deleted
+        int archived = 0;  // never-cited extracted/auto memories archived
     };
 
-    // Safe to call from a background thread. Each cluster is committed in its
-    // own transaction, so a crash or a merge failure mid-run leaves the store
-    // consistent and the next run picks up where this one stopped.
-    // Without an embedder the near-duplicate step is skipped (there are no
-    // vectors to cluster on) and only the prune step runs.
-    // (Two overloads rather than a defaulted argument: a default argument may
-    // not use a nested class's member initializers before the enclosing class
-    // is complete.)
-    ConsolidationReport consolidate(const MergeFn& merge, const ConsolidationOptions& opt);
-    ConsolidationReport consolidate(const MergeFn& merge) {
-        return consolidate(merge, ConsolidationOptions{});
-    }
+    // Safe to call from a background thread. Needs no embedder and no model.
+    ConsolidationReport consolidate(const ConsolidationOptions& opt);
+    ConsolidationReport consolidate() { return consolidate(ConsolidationOptions{}); }
 
     // ── Tool results (session-scoped, out-of-transcript) ──────────────────────
     // Large tool outputs live here instead of in the conversation; the model
@@ -638,8 +620,8 @@ private:
     std::string query_prefix_, doc_prefix_;
     void insert_vector(int64_t user_id, int64_t memory_id, const std::vector<float>& vec);
     void touch_recalled(const std::vector<Memory>& hits);  // recall bookkeeping
-    int  prune_stale(const ConsolidationOptions& opt);      // consolidate() step 2
-    int  archive_uncited(const ConsolidationOptions& opt);  // step 3, memory_facts.cpp
+    int  prune_stale(const ConsolidationOptions& opt);      // consolidate() step 1
+    int  archive_uncited(const ConsolidationOptions& opt);  // step 2, memory_facts.cpp
     std::vector<Memory> recall_semantic(int64_t user_id, const std::string& agent,
                                         const std::vector<float>& qvec, int k);
     std::vector<Memory> recall_keyword(int64_t user_id, const std::string& agent,

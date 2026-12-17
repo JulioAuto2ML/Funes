@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include "sqlite3.h"
 
 namespace fs = std::filesystem;
 
@@ -366,29 +367,23 @@ int test_recall_count() {
 }
 
 int test_prune_respects_source_age_and_recall() {
-    MemoryStore store(temp_db("prune"), nullptr);   // keyword-only: merge step skipped
+    MemoryStore store(temp_db("prune"), nullptr);   // keyword-only: prune needs no embedder
 
     store.remember(U1, "funes", "explicitly remembered fact", "user");
     store.remember(U1, "funes", "auto captured and never used", "auto");
     store.remember(U1, "funes", "auto captured but recalled later", "auto");
     store.recall(U1, "funes", "recalled later", 5);     // → recall_count 1
 
-    bool merge_called = false;
-    auto merge = [&](const std::vector<std::string>&) {
-        merge_called = true;
-        return std::string("merged");
-    };
-
     // Nothing is old enough yet.
     MemoryStore::ConsolidationOptions young;
     young.prune_after_days = 1;
-    CHECK(store.consolidate(merge, young).pruned == 0);
+    CHECK(store.consolidate(young).pruned == 0);
     CHECK(store.count(U1, "funes") == 3);
 
     // Age floor removed: only the auto memory nobody ever recalled goes.
     MemoryStore::ConsolidationOptions now;
     now.prune_after_days = 0;
-    auto report = store.consolidate(merge, now);
+    auto report = store.consolidate(now);
     CHECK(report.pruned == 1);
     CHECK(store.count(U1, "funes") == 2);
 
@@ -396,127 +391,67 @@ int test_prune_respects_source_age_and_recall() {
     for (const auto& m : left)
         CHECK(m.text != "auto captured and never used");
 
-    // Without an embedder there is nothing to cluster on, so the LLM is never
-    // called — a keyword-only install still gets the prune, for free.
-    CHECK(!merge_called);
-    CHECK(report.clusters_seen == 0);
-
     // Negative = pruning off entirely.
     MemoryStore::ConsolidationOptions off;
     off.prune_after_days = -1;
     store.remember(U1, "funes", "another never-recalled auto memory", "auto");
-    CHECK(store.consolidate(merge, off).pruned == 0);
+    CHECK(store.consolidate(off).pruned == 0);
     CHECK(store.count(U1, "funes") == 3);
     return 0;
 }
 
-int test_merge_near_duplicates() {
-    FakeEmbedder emb;
-    MemoryStore store(temp_db("merge"), &emb);
-
-    // Same letters → identical vector under FakeEmbedder → cosine 1.0. Two
-    // rows saying the same thing in different words is exactly the case.
-    store.remember(U1, "funes", "the cat sat on the mat", "auto");
-    store.remember(U1, "funes", "the mat sat on the cat", "auto");
-    store.remember(U1, "funes", "zzzz qqqq jjjj", "auto");   // distant, untouched
-
-    MemoryStore::ConsolidationOptions opt;
-    opt.prune_after_days = -1;   // isolate the merge step
-
-    int calls = 0;
-    size_t cluster_size = 0;
-    auto report = store.consolidate([&](const std::vector<std::string>& texts) {
-        ++calls;
-        cluster_size = texts.size();
-        return std::string("A cat and a mat sat on each other");
-    }, opt);
-
-    CHECK(calls == 1);
-    CHECK(cluster_size == 2);
-    CHECK(report.clusters_seen == 1);
-    CHECK(report.merged == 2);
-    CHECK(store.count(U1, "funes") == 2);           // 3 − 2 originals + 1 merged
-
-    bool found = false;
-    for (const auto& m : store.list(U1, "funes")) {
-        if (m.text == "A cat and a mat sat on each other") {
-            found = true;
-            CHECK(m.source == "consolidated");
-        }
-    }
-    CHECK(found);
-
-    // The merged row is searchable, i.e. it got its own embedding.
-    auto r = store.recall(U1, "funes", "A cat and a mat sat on each other", 1);
-    CHECK(!r.empty());
-    CHECK(r[0].source == "consolidated");
-    return 0;
+static void raw_exec(const std::string& path, const char* sql) {
+    sqlite3* db = nullptr;
+    sqlite3_open(path.c_str(), &db);
+    sqlite3_exec(db, sql, nullptr, nullptr, nullptr);
+    sqlite3_close(db);
 }
 
-int test_merge_keep_all_and_failure() {
-    FakeEmbedder emb;
-    MemoryStore store(temp_db("keepall"), &emb);
-
-    store.remember(U1, "funes", "the cat sat on the mat", "auto");
-    store.remember(U1, "funes", "the mat sat on the cat", "auto");
-
-    MemoryStore::ConsolidationOptions opt;
-    opt.prune_after_days = -1;
-
-    // "KEEP ALL" means they only looked alike — nothing is touched.
-    auto kept = store.consolidate(
-        [](const std::vector<std::string>&) { return std::string("KEEP ALL"); }, opt);
-    CHECK(kept.clusters_seen == 1);
-    CHECK(kept.kept == 1);
-    CHECK(kept.merged == 0);
-    CHECK(store.count(U1, "funes") == 2);
-
-    // A merge call that throws (LLM down mid-run) must leave the cluster
-    // exactly as it was: no half-applied merge, no lost memory.
-    auto failed = store.consolidate(
-        [](const std::vector<std::string>&) -> std::string {
-            throw std::runtime_error("LLM unavailable");
-        }, opt);
-    CHECK(failed.merged == 0);
-    CHECK(store.count(U1, "funes") == 2);
-    CHECK(store.recall(U1, "funes", "the cat sat on the mat", 1).size() == 1);
-
-    // And the run after recovery still works — nothing was left claimed or
-    // locked by the failure.
-    auto ok = store.consolidate(
-        [](const std::vector<std::string>&) { return std::string("cats and mats, together"); }, opt);
-    CHECK(ok.merged == 2);
-    CHECK(store.count(U1, "funes") == 1);
+// 7.37: the merge prompt, echoed back by the model and stored as a memory,
+// is archived (never deleted) once; nothing else is touched.
+int test_prompt_echo_migration() {
+    const std::string path = temp_db("echo");
+    int64_t echo = 0, normal = 0, user_row = 0;
+    const std::string echo_text =
+        "These notes were stored separately and look like near-duplicates:\n- a\n- b";
+    {
+        MemoryStore store(path, nullptr);
+        echo     = store.remember(U1, "machine", echo_text, "consolidated");
+        normal   = store.remember(U1, "machine", "llama-server restarted twice on 11-19", "consolidated");
+        user_row = store.remember(U1, "funes", echo_text + " (the user's own words)", "user");
+    }
+    auto state = [&](MemoryStore& st, int64_t id) {
+        for (const auto& m : st.list(U1, "", 100, 0)) if (m.id == id) return m.archived ? 1 : 0;
+        return -1;
+    };
+    for (int round = 0; round < 2; ++round) {      // second open: idempotent
+        MemoryStore store(path, nullptr);
+        CHECK(state(store, echo) == 1);            // archived, still in the table
+        CHECK(state(store, normal) == 0);
+        CHECK(state(store, user_row) == 0);
+        CHECK(store.count(U1) == 3);
+        if (round == 0)                             // a row restored by hand stays restored
+            raw_exec(path, "UPDATE memories SET archived = 0 WHERE source = 'consolidated' "
+                           "AND text LIKE 'These notes%'");
+    }
     return 0;
 }
 
 int test_consolidation_scoping() {
-    FakeEmbedder emb;
-    MemoryStore store(temp_db("scope"), &emb);
+    MemoryStore store(temp_db("scope"), nullptr);
 
-    // Identical text under two agents is not a duplicate: the same sentence
-    // means different things in two agents' histories.
-    store.remember(U1, "funes", "the cat sat on the mat", "auto");
-    store.remember(U1, "operator", "the mat sat on the cat", "auto");
-
+    // The pass is per agent when asked, and every agent otherwise.
+    store.remember(U1, "funes", "auto one", "auto");
+    store.remember(U1, "operator", "auto two", "auto");
     MemoryStore::ConsolidationOptions opt;
-    opt.prune_after_days = -1;
-    auto report = store.consolidate(
-        [](const std::vector<std::string>&) { return std::string("merged across agents"); }, opt);
-    CHECK(report.clusters_seen == 0);
-    CHECK(store.count(U1) == 2);
-
-    // max_clusters caps the LLM calls per run; the next run continues.
-    store.remember(U1, "funes", "the mat sat on the cat", "auto");
-    store.remember(U1, "funes", "alpha beta gamma", "auto");
-    store.remember(U1, "funes", "gamma beta alpha", "auto");
-    opt.max_clusters = 1;
-    int calls = 0;
-    store.consolidate([&](const std::vector<std::string>&) {
-        ++calls;
-        return std::string("merged " + std::to_string(calls));
-    }, opt);
-    CHECK(calls == 1);
+    opt.prune_after_days = 0;
+    opt.archive_uncited_after_days = -1;
+    opt.agent = "operator";
+    CHECK(store.consolidate(opt).pruned == 1);
+    CHECK(store.count(U1) == 1);
+    opt.agent.clear();
+    CHECK(store.consolidate(opt).pruned == 1);
+    CHECK(store.count(U1) == 0);
     return 0;
 }
 
@@ -743,8 +678,7 @@ int main() {
     rc |= test_list_sessions();
     rc |= test_recall_count();
     rc |= test_prune_respects_source_age_and_recall();
-    rc |= test_merge_near_duplicates();
-    rc |= test_merge_keep_all_and_failure();
+    rc |= test_prompt_echo_migration();
     rc |= test_consolidation_scoping();
     rc |= test_backfill_drains();
     rc |= test_cron_sessions_and_cleanup();

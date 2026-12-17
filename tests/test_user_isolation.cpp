@@ -332,45 +332,33 @@ int test_busy_neighbour_does_not_evict() {
     return 0;
 }
 
-int test_consolidation_does_not_merge_across_users() {
-    // Two people stating the same fact are two facts. Merging them would
-    // write one person's wording into the other's memory and delete a row
-    // that was never theirs to delete.
+int test_consolidation_stays_in_one_pool() {
+    // Prune and archive act on every account in turn, never across them: one
+    // account's pass never touches another's rows, and a call scoped to one
+    // user leaves the others alone.
     FakeEmbedder emb;
     MemoryStore store(temp_db("consolidate"), &emb);
 
     store.remember(ALICE, "funes", "the meeting is on tuesday", "auto");
-    store.remember(ALICE, "funes", "the meeting is on tuesday!", "auto");
+    store.remember(ALICE, "funes", "alice taught this", "user");
     store.remember(BOB,   "funes", "the meeting is on tuesday", "auto");
-
-    std::vector<std::vector<std::string>> seen;
-    auto merge = [&](const std::vector<std::string>& texts) {
-        seen.push_back(texts);
-        return std::string("the meeting is on tuesday");
-    };
+    store.remember(BOB,   "funes", "bob taught this", "user");
 
     MemoryStore::ConsolidationOptions opt;
-    opt.prune_after_days = -1;      // isolate the merge step
-    store.consolidate(merge, opt);
+    opt.user_id = ALICE;
+    opt.prune_after_days = 0;
+    opt.archive_uncited_after_days = -1;
+    CHECK(store.consolidate(opt).pruned == 1);
+    CHECK(store.count(ALICE) == 1);
+    CHECK(store.count(BOB) == 2);                // Bob's never-recalled auto row survives
 
-    // Every cluster handed to the model must have come from one user: three
-    // near-identical texts exist, but only Alice's two may cluster.
-    for (const auto& cluster : seen) CHECK(cluster.size() <= 2);
-
-    // Bob's memory survives untouched.
+    // Every user: each pool is judged on its own; taught rows are never pruned.
+    opt.user_id = -1;
+    CHECK(store.consolidate(opt).pruned == 1);
+    CHECK(store.count(ALICE) == 1);
     CHECK(store.count(BOB) == 1);
     auto bob = store.list(BOB, "", 10, 0);
-    CHECK(bob.size() == 1);
-    CHECK(bob[0].user_id == BOB);
-
-    // The merged row must still be findable semantically. vec0 with a
-    // partition key refuses INSERT OR REPLACE on an existing row, so the
-    // re-vectorisation used to fail with a logged warning and leave the
-    // merged memory keyword-only — the one row consolidation had just decided
-    // was worth keeping.
-    auto merged_hits = store.recall(ALICE, "funes", "the meeting is on tuesday", 5);
-    CHECK(!merged_hits.empty());
-    CHECK(merged_hits[0].user_id == ALICE);
+    CHECK(bob.size() == 1 && bob[0].user_id == BOB && bob[0].text == "bob taught this");
     return 0;
 }
 
@@ -817,7 +805,7 @@ int main() {
     rc |= test_cron_jobs_are_owned();
     rc |= test_semantic_recall_is_isolated();
     rc |= test_busy_neighbour_does_not_evict();
-    rc |= test_consolidation_does_not_merge_across_users();
+    rc |= test_consolidation_stays_in_one_pool();
     rc |= test_machine_pool_is_its_own();
     if (rc == 0) std::cout << "test_user_isolation: all passed\n";
     return rc;

@@ -471,9 +471,14 @@ recall@6 0.55 → 0.77 without it). Only memories at or above
 query instruction (`FUNES_EMBED_QUERY_PREFIX`) — nomic was English-only — and
 a stored canary vector (`sync_embedding_model`) notices a changed model and
 drops the index for the backfill to refill. A background pass
-consolidates near-duplicates and prunes stale never-recalled `auto` memories
-(`FUNES_CONSOLIDATE*` env vars); explicit `user` memories are never pruned,
-and merging only ever happens within one account's pool.
+prunes stale never-recalled `auto` memories and archives never-cited
+`extracted`/`auto` ones (`FUNES_CONSOLIDATE*` env vars); explicit `user`
+memories are never pruned, and it works one account's pool at a time. It no
+longer merges near-duplicates (removed in 7.37: extraction drops restatements
+at 0.85 cosine; on yoda all 27 live merged rows were the machine account's
+host events, 7 of them the merge prompt echoed back, and the merge hard-deleted
+originals — losing *when* and the `preceded_by` links — and ignored `source`;
+`migrate()` archives the echoed ones).
 
 What a run *writes* is three-valued, not a bool: `FunesAgent::run` takes a
 `Persist` of `Full` (a person talking), `TurnsOnly` (keep the transcript, write
@@ -526,7 +531,7 @@ queues the live `auto` rows for that same pass (`enqueue_auto_migration`,
 dry run by default, `--undo` restores); each log is archived once its
 exchange is handled, facts or none. And every reply records which recalled
 memories it *cited* (`citation.h`: it repeats two and at least half of a
-memory's distinctive terms); consolidation's step 3 archives `extracted`/`auto`
+memory's distinctive terms); consolidation's second step archives `extracted`/`auto`
 memories never cited and never linked after `FUNES_ARCHIVE_UNCITED_DAYS` (90),
 counted only from `meta.cited_since` so an upgrade archives nothing at once.
 Migration takes `consolidated` rows too (as a "note" when not in exchange

@@ -98,12 +98,12 @@ int test_archive_uncited_respects_grace_links_and_source() {
     opt.prune_after_days = -1;   // step 2 would delete the never-recalled log first
 
     // Counting only began now: nothing is judged yet, however old.
-    auto r = m.consolidate([](const std::vector<std::string>&) { return std::string("KEEP ALL"); }, opt);
+    auto r = m.consolidate(opt);
     CHECK(r.archived == 0);
 
     // A full window after counting began.
     sql(db, "UPDATE meta SET value = datetime('now', '-100 days') WHERE key = 'cited_since'");
-    r = m.consolidate([](const std::vector<std::string>&) { return std::string("KEEP ALL"); }, opt);
+    r = m.consolidate(opt);
     CHECK(r.archived == 2);
     CHECK(archived(m, unused));
     CHECK(archived(m, log));
@@ -115,7 +115,7 @@ int test_archive_uncited_respects_grace_links_and_source() {
 
     // A young memory is not judged: it has had no window to be cited in.
     const int64_t young = m.remember(1, "funes", "A brand new extracted fact.", "extracted");
-    r = m.consolidate([](const std::vector<std::string>&) { return std::string("KEEP ALL"); }, opt);
+    r = m.consolidate(opt);
     CHECK(r.archived == 0);
     CHECK(!archived(m, young));
     return 0;
