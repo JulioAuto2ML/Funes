@@ -33,6 +33,7 @@
 #include "heal.h"
 #include "incidents.h"
 #include "probes.h"
+#include "proposal_notices.h"
 #include "script_library.h"
 #include "sandbox.h"
 #include "staging.h"
@@ -222,6 +223,7 @@ void print_usage(std::ostream& out) {
            "  cron-cleanup                remove pre-4.1 scheduled-run leftovers\n"
            "  session-cleanup             delete conversations by name prefix (dry run first)\n"
            "  cron-schedule <id> \"<expr>\" change when a scheduled job fires\n"
+           "  cron-allow <id> [keys|--all] a job's allow list: what it may do after reading outside content\n"
            "  memory-migrate              queue stored exchange logs for fact extraction\n"
            "  script-run                  run a library script as run_script would (sandboxed)\n"
            "  script-learn                watch a script run, propose its access: block\n"
@@ -598,6 +600,31 @@ int main(int argc, char** argv) {
     // a database says "but do not run these", and a parallel install is
     // exactly the situation where the copy is the point. Hence an explicit
     // switch, defaulting on so a normal install is unaffected.
+    // 7.35: a proposal made by a scheduled job reaches its owner on WhatsApp —
+    // nobody reads a job's reply. Held through the incident quiet hours.
+    {
+        funes::proposal_notices::Options no;
+        no.quiet_hours = funes::env("FUNES_INCIDENT_QUIET_HOURS", "23-8");
+        no.local_hour = [](int64_t now) {
+            std::time_t t = static_cast<std::time_t>(now);
+            std::tm tm{};
+            localtime_r(&t, &tm);
+            return tm.tm_hour;
+        };
+        no.jid_for = [&users](int64_t uid) { return users.jid_for_user(uid); };
+        no.locale_for = locale_for;
+        no.send = [](const std::string& jid, const std::string& text) {
+            return send_via_whatsapp_bridge(funes::env("WHATSAPP_BRIDGE_URL"), jid, text);
+        };
+        auto sender = std::make_shared<funes::proposal_notices::Sender>(proposals, std::move(no));
+        std::thread([sender] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(30));
+                try { sender->tick(static_cast<int64_t>(std::time(nullptr))); }
+                catch (const std::exception& e) { std::cerr << "[gate] job proposal notices failed: " << e.what() << "\n"; }
+            }
+        }).detach();
+    }
     if (funes::env("FUNES_CRON_ENABLED", "1") == "1") {
         funes::cron::start_cron_runner(memory, tools, defaults, workspace_dir,
                                        find_agent_for_cron, find_permissions_for_cron,

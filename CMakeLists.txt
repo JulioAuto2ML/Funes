@@ -141,6 +141,7 @@ add_library(funes_core STATIC
     src/core/effects.cpp
     src/core/proposals.cpp
     src/core/proposal_text.cpp
+    src/core/proposal_notices.cpp
     src/core/staging.cpp
     src/core/host_events.cpp
     src/core/host_sources.cpp

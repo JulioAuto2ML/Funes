@@ -345,6 +345,10 @@ add_executable(test_fetch_gate test_fetch_gate.cpp
 target_link_libraries(test_fetch_gate PRIVATE funes_core)
 add_test(NAME fetch_gate COMMAND test_fetch_gate)
 
+add_executable(test_scheduled_gate test_scheduled_gate.cpp)
+target_link_libraries(test_scheduled_gate PRIVATE funes_core)
+add_test(NAME scheduled_gate COMMAND test_scheduled_gate)
+
 add_executable(test_identifier_gate test_identifier_gate.cpp)
 target_link_libraries(test_identifier_gate PRIVATE funes_core)
 add_test(NAME identifier_gate COMMAND test_identifier_gate)
