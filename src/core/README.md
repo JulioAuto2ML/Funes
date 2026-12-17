@@ -194,6 +194,21 @@ production incidents (all documented in comments with dates):
     composed `web_fetch` as a proposal showing the whole URL; `off` is 7.33.
     Scheduled runs are never held. Runs before the effects gate, whether or not
     the run is tainted.
+13. **Scheduled-run gate** (effects.h `scheduled_forbidden` / `allow_covers`,
+    agent.cpp `dispatch_tool` + `propose`, cron_runner.cpp, proposal_notices,
+    7.35) -- a scheduled run (`ToolContext::scheduled`, inherited by delegates
+    together with `job_id`, `job_name`, `job_allow`) never calls `schedule_job`,
+    `cancel_job`, `run_job_now`, `create_agent` or `create_tool` (a refusal, not
+    a proposal). Once it is `acts_tainted()`, a `host`/`external` call whose call
+    keys the job's `cron_jobs.allow` list does not cover (`["*"]` covers all)
+    is `propose()`d with the job's id and name; `proposal_notices::Sender`
+    (a thread in main.cpp, every 30 s) sends it to the owner's mapped jid from
+    Funes's own number, `job_notice_text`, held through
+    `FUNES_INCIDENT_QUIET_HOURS`, retried every 5 minutes on a failed send, "no
+    jid" logged and left pending. A scheduled run's proposal does not satisfy
+    `require_tools` (`record_call`), so the job is FAILED, not ok. Before the
+    first outside read, and for the 7.33/7.34 gates, scheduled runs are
+    unchanged. `funes cron-allow <id> [keys|--all|--none]` edits the list.
 
 ## Per-user isolation (4.0)
 

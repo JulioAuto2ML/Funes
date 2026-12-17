@@ -59,6 +59,7 @@ both dry runs unless `--apply`), `userlist`, `passwd`, `perms`,
 `locale`, `jid-map`, `jid-unmap`, `uid-map`, `uid-unmap`, the socket client
 `ask`, and the maintenance commands `cron-cleanup`,
 `cron-schedule` (change a job's schedule and its next run together),
+`cron-allow` (read or set what a job may do after reading outside content, 7.35),
 `memory-migrate` (queue stored exchange logs for fact extraction, 7.3),
 `script-run` and `mcp-probe` (run a script / start an agent's MCP servers in
 the sandbox they would get, no model involved), `script-learn` / `mcp-probe
@@ -189,8 +190,10 @@ list with incident context):
    has read outside content (`RunProvenance::tainted`, inherited across
    delegation) is stored as a proposal instead of run; "aprobar N" / "approve
    N" alone in a message is answered by `/api/chat` itself, never a model.
-   Scheduled jobs are exempt — scheduling was the approval — which is why
-   `schedule_job` is itself external. A call the tool would refuse anyway
+   A scheduled job is held to the same rule once its run has read outside
+   content, with one difference (7.35, below): the job's own `allow` list says
+   what it may still do. `schedule_job` is itself external, so a tainted run
+   cannot launder an action through the scheduler. A call the tool would refuse anyway
    (`refusal_before_gate`: a script not granted or installed, the shell when
    off) gets its refusal, not a proposal — since 7.16.1, after one was
    approved only to fail. Since 7.12 a `host` *script* in that
@@ -219,8 +222,8 @@ list with incident context):
    person's words. Approving it *verifies* those memories (`tainted=0`, origin
    gets `, verified:<date>`, `MemoryStore::verify_memories`, the approver's own
    pool only), so the same action runs next time; rejecting leaves them.
-   Scheduled runs stay exempt, as above, and a run the first gate already holds
-   is not handled twice.
+   Scheduled runs stay exempt from this gate (the `allow` list of 7.35 is theirs),
+   and a run the first gate already holds is not handled twice.
    Since 7.34 a third, in `FunesAgent::fetch_gate`, looks at `web_fetch` and
    generated HTTP tools (`Effect::None`, so never gated): a URL is a channel
    (`?d=<context>`), and what matters is whether the *model composed* it.
@@ -236,6 +239,27 @@ list with incident context):
    and scheduled runs are never held) or `off`. A fetch the tool would refuse
    gets the refusal, not a proposal. Do not read a URL's seen-ness from a
    tool's arguments or from what a run *wrote*: only what it was shown counts.
+   Since 7.35 a scheduled run is held too, once it has read outside content,
+   because the person approved the job's *task* when scheduling it, not what a
+   page or an email it reads says, and at 07:00 nobody is watching. Until that
+   read nothing changes. After it, a `host`/`external` call whose call keys
+   (`funes::call_keys`, as in `require_tools`) the job's `allow` list does not
+   name is a proposal (`cron_jobs.allow`: a JSON array of tool names and
+   `run_script:<name>`, `["*"]` = everything; `schedule_job(allow=...)`
+   defaults to the job's `require_tools`; jobs that existed before 7.35 got
+   `["*"]` and keep working until `funes cron-allow <id> <keys...>` tightens
+   them). Plain "tainted means propose" would break the newsletter, which reads
+   the web by design and then publishes: `publish_issue` is on its job's list
+   and runs, a mail sent by the same run is held. The proposal reaches the job
+   owner's WhatsApp from Funes's own number (`proposal_notices.h`, text from
+   `job_notice_text`, held through the incident quiet hours; an owner with no
+   mapped jid leaves it pending in the web UI); the run goes on, and a job
+   whose `require_tools` call was only proposed ends FAILED. The list and the
+   job's identity travel into the agents it delegates to. Always refused in a
+   scheduled run, tainted or not and whatever its list says: `schedule_job`,
+   `cancel_job`, `run_job_now`, `create_agent`, `create_tool`
+   (`scheduled_forbidden`; no job creates, cancels or triggers another). The
+   7.33 and 7.34 gates above stay exempt for scheduled runs.
 
 When touching the agent loop, know which of these layers a change interacts
 with — they compose, and several were added specifically because an earlier
@@ -404,6 +428,10 @@ Three things compose with the layers above rather than sitting beside them:
   and the third failure gives up (`once_failures`, said in `last_output`); a
   `run_job_now` that fails neither consumes it nor counts. A reminder for a date is
   a cron expression that matches every year without it.
+  An agent job also carries an `allow` list (7.35): what it may do once its run
+  has read outside content (layer 10); `funes cron-allow` reads and sets it. A
+  scheduled run never calls `schedule_job`, `cancel_job`, `run_job_now`,
+  `create_agent` or `create_tool`.
 
 A manifest's `admin_only: true` (7.13, `script_permitted`) makes a script
 privileged the way `execute_shell` is: a member runs it only with an explicit
