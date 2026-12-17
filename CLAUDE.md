@@ -392,6 +392,17 @@ Three things to keep straight when touching this:
   trampoline, `src/core/observe.h` — observation only, Landlock still decides)
   and prints the `access:` block that covers it; `learn: true` in a manifest
   watches every real call.
+  **Unix sockets are denied** (7.36): the seccomp filter answers
+  `socket(AF_UNIX)` with EACCES unless the manifest says `unix: true` (an MCP
+  server writes it inside `access:`; `socketpair` is never filtered), and the
+  child is not given `XDG_RUNTIME_DIR` / `DBUS_SESSION_BUS_ADDRESS`. Landlock
+  does not gate connect() on a pathname socket before ABI 9, `/run` is readable,
+  and on 2026-12-17 a script with `effects: none` reached the user's D-Bus and
+  had `systemd-run --user` start a program outside the sandbox. `unix: true` is
+  a grant of the whole user session, not of one socket — only `restart_unit`,
+  `unit_status` and `system_health` have it; `funes.sock`'s own-child check
+  also fails closed now. `execute_shell`, cron shell jobs and the PDF tools
+  never get it.
 
 Three things compose with the layers above rather than sitting beside them:
 
