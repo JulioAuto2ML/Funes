@@ -37,6 +37,20 @@ enum class ToolCallOutcome {
 // something a summary can recognise, which is why it is short.
 std::string summarize_tool_args(const nlohmann::json& args, size_t max_bytes = 120);
 
+// What the `[tool]` journal line shows of a call's arguments since 7.34.1:
+// their shape, never their content. A string becomes `str(N)` (its length in
+// bytes) or, if it is an http(s) URL, `url(<host>,N)`; a number `num`; a
+// boolean its value; an array `arr(N)`; an object `{k:…,…}` one level deep
+// and `obj(N)` below. Only the values of a few keys that name a capability,
+// never content (`agent`, `kind`, `script`, `tool`, `mode`), are shown, and
+// only when short and plain. Before, the line carried the first 120 bytes of
+// the arguments — a WhatsApp's text, a mail's body, a fetched URL's query —
+// into the journal, which is exactly what the fetch gate keeps out of its own
+// line. Credential-named keys are `***` as in summarize_tool_args.
+//
+//   {"url":"https://a.com/x?d=1","append":true}  →  {url:url(a.com,19),append:true}
+std::string tool_args_shape(const nlohmann::json& args, size_t max_bytes = 160);
+
 // The same masking on its own: a copy of `j` with every credential-named key's
 // value replaced by "***", at any depth.
 nlohmann::json redact_secrets(const nlohmann::json& j);

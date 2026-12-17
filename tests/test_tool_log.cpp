@@ -65,6 +65,41 @@ int main() {
     // A newline in an argument is escaped by the dump, so the summary is one line.
     CHECK(count(funes::summarize_tool_args({{"cmd", "a\nb"}}), '\n') == 0);
 
+    // ── argument shape (7.34.1): the journal gets metadata, never content ───
+    {
+        const json args = {
+            {"recipient", "5491158065440@s.whatsapp.net"},
+            {"message", "turno Otorrino jueves 15:45"},
+            {"url", "https://Evil.example:8443/x?d=secret-data"},
+            {"agent", "gmail-assistant"},
+            {"append", true},
+            {"limit", 5},
+            {"to", json::array({"a@b.com", "c@d.com"})},
+            {"headers", {{"Authorization", "Bearer xyz"}, {"X-Mail", "a@b.com"}}},
+            {"api_key", "sk-live"},
+        };
+        const std::string s = funes::tool_args_shape(args, 1000);
+        for (const char* leak : {"5491158065440", "Otorrino", "secret-data", "/x", "a@b.com",
+                                 "xyz", "sk-live", "15:45"})
+            CHECK(!mentions(s, leak));
+        CHECK(mentions(s, "message:str(27)"));
+        CHECK(mentions(s, "url:url(evil.example,41)"));
+        CHECK(mentions(s, "agent:gmail-assistant"));   // a capability name is shown
+        CHECK(mentions(s, "append:true"));
+        CHECK(mentions(s, "limit:num"));
+        CHECK(mentions(s, "to:arr(2)"));
+        CHECK(mentions(s, "headers:obj(2)"));
+        CHECK(mentions(s, "api_key:***"));
+        // A "capability" key carrying content is not shown either.
+        CHECK(!mentions(funes::tool_args_shape({{"agent", "mandale a Alejandro la cuenta"}}), "Alejandro"));
+        // Bounded and one line.
+        json big = json::object();
+        for (int i = 0; i < 100; ++i) big["k" + std::to_string(i)] = "v";
+        CHECK(funes::tool_args_shape(big, 160).size() <= 160 + std::string("…").size());
+        CHECK(count(funes::tool_args_shape({{"cmd", "a\nb"}}), '\n') == 0);
+        CHECK(funes::tool_args_shape(json::object()) == "{}");
+    }
+
     // ── the line ─────────────────────────────────────────────────────────────
     {
         const std::string l = funes::format_tool_call_line(
