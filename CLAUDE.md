@@ -63,7 +63,8 @@ both dry runs unless `--apply`), `userlist`, `passwd`, `perms`,
 `script-run` and `mcp-probe` (run a script / start an agent's MCP servers in
 the sandbox they would get, no model involved), `script-learn` / `mcp-probe
 --learn` (the same, watched, printing a proposed `access:` block) and
-`machine-probe` (what the machine collector reads, read-only).
+`machine-probe` (what the machine collector reads, read-only) and
+`fetch-stats` (what the fetch gate counted, 7.34).
 (`locale` is how an admin sets *another* account's language —
 `PUT /api/me/locale` only ever changes the caller's own, so a new account
 can't be set up in its owner's language before they first log in without it.) They run
@@ -220,6 +221,21 @@ list with incident context):
    pool only), so the same action runs next time; rejecting leaves them.
    Scheduled runs stay exempt, as above, and a run the first gate already holds
    is not handled twice.
+   Since 7.34 a third, in `FunesAgent::fetch_gate`, looks at `web_fetch` and
+   generated HTTP tools (`Effect::None`, so never gated): a URL is a channel
+   (`?d=<context>`), and what matters is whether the *model composed* it.
+   `RunProvenance::urls` (`url_provenance.h`) keeps every URL the run has seen
+   verbatim — the person's words, search results, pages, other tools' results,
+   memories — normalized (host case, default port, fragment, trailing slash;
+   path and query exact), inherited by delegates like 7.33's ids (a task text is
+   never `person`); a fetch is `seen:<source>` or `composed:same_host` /
+   `composed:new_host`. `FUNES_FETCH_GATE` = `log` (default: one
+   `[fetch-gate]` line with the host and query length, never the URL, plus
+   `fetch_gate_stats`, read with `funes fetch-stats [--days N]`), `propose` (a
+   composed `web_fetch` is a proposal showing the whole URL; generated tools
+   and scheduled runs are never held) or `off`. A fetch the tool would refuse
+   gets the refusal, not a proposal. Do not read a URL's seen-ness from a
+   tool's arguments or from what a run *wrote*: only what it was shown counts.
 
 When touching the agent loop, know which of these layers a change interacts
 with — they compose, and several were added specifically because an earlier

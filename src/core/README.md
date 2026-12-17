@@ -181,6 +181,20 @@ production incidents (all documented in comments with dates):
     memories verified (`MemoryStore::verify_memories`). Not applied to scheduled
     runs, nor to a run `acts_tainted()` -- that is layer 10 of CLAUDE.md's list
     already.
+12. **Fetch gate** (fetch_gate, url_provenance, memory_provenance, agent.cpp
+    `fetch_gate`, 7.34) -- `web_fetch` and generated HTTP tools are
+    `Effect::None`, and a URL is a channel (`?d=<context>`). The question is not
+    who supplied a URL but whether the model composed it: `RunProvenance::urls`
+    holds every URL the run has seen verbatim by source (person, memory,
+    memory_tainted, search, page, tool), normalized (`url_provenance.h`); a
+    delegate inherits them, its task text is not `person`. A fetch is
+    `seen:<source>` or `composed:same_host` / `composed:new_host`.
+    `FUNES_FETCH_GATE=log` (default) counts it (`fetch_gate_stats`, `funes
+    fetch-stats`) and journals host and query length; `propose` holds a
+    composed `web_fetch` as a proposal showing the whole URL; `off` is 7.33.
+    Scheduled runs are never held. Runs before the effects gate, whether or not
+    the run is tainted.
+
 ## Per-user isolation (4.0)
 
 Isolation is a property of the SQL, not of the handlers: every query carries
