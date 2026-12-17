@@ -400,7 +400,8 @@ Three things to keep straight when touching this:
   and on 2026-12-17 a script with `effects: none` reached the user's D-Bus and
   had `systemd-run --user` start a program outside the sandbox. `unix: true` is
   a grant of the whole user session, not of one socket — only `restart_unit`,
-  `unit_status`, `system_health` and `speak` (PulseAudio, bluez) have it; `funes.sock`'s own-child check
+  `unit_status` and `system_health` have it (`speak`, the Echo over
+  Bluetooth, was retired with 7.36.1); `funes.sock`'s own-child check
   also fails closed now. `execute_shell`, cron shell jobs and the PDF tools
   never get it.
 

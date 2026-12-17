@@ -416,16 +416,14 @@ int test_manifest_unix_field() {
     CHECK(!load("unix: maybe\n", spec).empty());                                       // not a bool: refused
     CHECK(!load("unix: [1]\n", spec).empty());
     CHECK(!load("access:\n  unix: 3\n", spec).empty());
-    // The shipped scripts: only the three that call systemctl, and speak
-    // (PulseAudio, bluez), have it.
-    for (const char* name : {"restart_unit", "unit_status", "system_health", "speak"}) {
+    // The shipped scripts: only the three that call systemctl have it.
+    for (const char* name : {"restart_unit", "unit_status", "system_health"}) {
         funes::ScriptSpec s;
         CHECK(funes::load_script(std::string(FUNES_SOURCE_DIR) + "/scriptlib", name, s).empty());
         CHECK(s.access.unix_sockets);
     }
     for (const auto& name : funes::list_script_names(std::string(FUNES_SOURCE_DIR) + "/scriptlib")) {
-        if (name == "restart_unit" || name == "unit_status" || name == "system_health" ||
-            name == "speak") continue;
+        if (name == "restart_unit" || name == "unit_status" || name == "system_health") continue;
         funes::ScriptSpec s;
         CHECK(funes::load_script(std::string(FUNES_SOURCE_DIR) + "/scriptlib", name, s).empty());
         if (s.access.unix_sockets) { std::cerr << name << " has unix: true\n"; return 1; }
