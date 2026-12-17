@@ -6,6 +6,7 @@
 #include <algorithm>
 #include "../core/agent_config.h"
 #include "../core/cron_schedule.h"
+#include "../core/effects.h"
 #include "../core/funes_config.h"
 #include "../core/host_sources.h"
 #include "../core/mcp_launch.h"
@@ -35,7 +36,7 @@
 namespace funes {
 namespace {
 
-const char* const COMMANDS[] = {"cron-cleanup", "session-cleanup", "cron-schedule", "memory-migrate", "script-run",
+const char* const COMMANDS[] = {"cron-cleanup", "session-cleanup", "cron-schedule", "cron-allow", "memory-migrate", "script-run",
                                "script-learn", "mcp-probe", "machine-probe", "fetch-stats"};
 
 void usage() {
@@ -63,6 +64,16 @@ void usage() {
         "Changes when a scheduled job fires, and moves its next run to match\n"
         "(any user's job — this is the admin path). Safe while the server runs:\n"
         "the runner reads the table on every tick.\n"
+        "\n"
+        "  funes cron-allow <job-id> [<call-key>... | --all | --none]\n"
+        "\n"
+        "A job's `allow` list (7.35): the calls it may make after its run has read\n"
+        "outside content — any other host/external call is then proposed to the\n"
+        "owner on WhatsApp. A key is a tool name (`notify_user`, `publish_issue`)\n"
+        "or `run_script:<script>`. With no keys it prints the job's list; with keys\n"
+        "it replaces it; --all sets [\"*\"] (everything: what every job had before\n"
+        "7.35); --none sets an empty list. Any user's job. Safe while the server\n"
+        "runs.\n"
         "\n"
         "  funes memory-migrate [--apply] [--user <username>] [--limit <n>]\n"
         "  funes memory-migrate --undo [--user <username>]\n"
@@ -256,6 +267,54 @@ int cmd_cron_schedule(const std::string& db_path, const std::vector<std::string>
     std::strftime(when, sizeof when, "%a %F %R", std::localtime(&next));
     std::cout << "#" << id << " " << job->name << ": \"" << job->schedule
               << "\" -> \"" << schedule << "\", next run " << when << "\n";
+    return 0;
+}
+
+int cmd_cron_allow(const std::string& db_path, const std::vector<std::string>& args) {
+    if (args.empty()) { usage(); return 2; }
+    int64_t id = 0;
+    try { id = std::stoll(args[0]); } catch (const std::exception&) {
+        std::cerr << "Not a job id: " << args[0] << "\n";
+        return 2;
+    }
+    bool all = false, none = false;
+    std::vector<std::string> keys;
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--all")  { all = true;  continue; }
+        if (args[i] == "--none") { none = true; continue; }
+        if (!args[i].empty() && args[i][0] == '-') {
+            std::cerr << "Unknown option: " << args[i] << "\n";
+            usage();
+            return 2;
+        }
+        if (!funes::valid_allow_key(args[i]) || args[i] == "*") {
+            std::cerr << "Not a call key: '" << args[i] << "' (a tool name such as notify_user, or "
+                         "run_script:<script>; use --all for everything)\n";
+            return 2;
+        }
+        if (std::find(keys.begin(), keys.end(), args[i]) == keys.end()) keys.push_back(args[i]);
+    }
+    if ((all && none) || ((all || none) && !keys.empty())) {
+        std::cerr << "Give call keys, or --all, or --none — not a mixture\n";
+        return 2;
+    }
+
+    MemoryStore memory(db_path, nullptr);
+    auto job = memory.get_cron_job(-1, id);
+    if (!job) { std::cerr << "No such job: " << id << "\n"; return 1; }
+
+    if (!all && !none && keys.empty()) {
+        std::cout << "#" << id << " " << job->name << " (" << job->kind << "): allow "
+                  << allow_to_json(job->allow) << "\n";
+        if (job->kind != "agent")
+            std::cout << "(only an agent job reads outside content; the list is not consulted for kind "
+                      << job->kind << ")\n";
+        return 0;
+    }
+    const std::vector<std::string> next = all ? std::vector<std::string>{"*"} : keys;
+    if (!memory.set_cron_job_allow(-1, id, next)) { std::cerr << "No such job: " << id << "\n"; return 1; }
+    std::cout << "#" << id << " " << job->name << ": allow " << allow_to_json(job->allow)
+              << " -> " << allow_to_json(next) << "\n";
     return 0;
 }
 
@@ -620,6 +679,7 @@ int run_maint_cli(int argc, char** argv, const std::string& db_path,
     try {
         if (cmd == "cron-cleanup")  return cmd_cron_cleanup(db_path, args);
         if (cmd == "cron-schedule") return cmd_cron_schedule(db_path, args);
+        if (cmd == "cron-allow")    return cmd_cron_allow(db_path, args);
         if (cmd == "session-cleanup") return cmd_session_cleanup(db_path, args);
         if (cmd == "memory-migrate") return cmd_memory_migrate(db_path, args);
         if (cmd == "script-run") return cmd_script_run(db_path, scripts_dir, workspace_dir, args);

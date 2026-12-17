@@ -636,6 +636,28 @@ check "cron-cleanup rejects unknown option"  "$OUT" 'Unknown option'
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-cleanup --user 2>&1)
 check "cron-cleanup rejects a missing value" "$OUT" 'Missing value'
 
+echo "— cron-allow: a job's allow list (7.35)"
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" 2>&1)
+check "cron-allow prints the job's list"      "$OUT" "#$JOB_ID .*: allow \\["
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" notify_user run_script:publish_briefing 2>&1)
+check "cron-allow sets keys"                  "$OUT" 'allow .* -> \["notify_user","run_script:publish_briefing"\]'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" 2>&1)
+check "cron-allow remembers them"             "$OUT" 'allow \["notify_user","run_script:publish_briefing"\]'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" --all 2>&1)
+check "cron-allow --all sets everything"      "$OUT" 'allow .* -> \["\*"\]'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" --none 2>&1)
+check "cron-allow --none sets nothing"        "$OUT" 'allow .* -> \[\]'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow 999999 notify_user 2>&1)
+check "cron-allow refuses an unknown job"     "$OUT" 'No such job'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" 'not a key!' 2>&1)
+check "cron-allow refuses a malformed key"    "$OUT" 'Not a call key'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" notify_user --all 2>&1)
+check "cron-allow refuses a mixture"          "$OUT" 'not a mixture'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow "$JOB_ID" --bogus 2>&1)
+check "cron-allow refuses an unknown option"  "$OUT" 'Unknown option'
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" cron-allow nope 2>&1)
+check "cron-allow refuses a non-numeric id"   "$OUT" 'Not a job id'
+
 echo "— session-cleanup: conversations by name prefix, dry run first"
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" session-cleanup --prefix it-session-overflow 2>&1)
 check "session-cleanup lists the match"      "$OUT" 'it-session-overflow'
@@ -675,6 +697,7 @@ OUT=$(FUNES_DATA_DIR="$PROBE_HOME/data" FUNES_DB= timeout 5 "$FUNES_BIN" version
 check "bare 'version' works too"      "$OUT" '^funes [0-9]'
 OUT=$(FUNES_DATA_DIR="$PROBE_HOME/data" FUNES_DB= timeout 5 "$FUNES_BIN" --help 2>&1)
 check "--help lists the subcommands"  "$OUT" 'cron-cleanup'
+check "--help lists cron-allow"       "$OUT" 'cron-allow'
 OUT=$(FUNES_DATA_DIR="$PROBE_HOME/data" FUNES_DB= timeout 5 "$FUNES_BIN" --bogus 2>&1); RC=$?
 check "an unknown argument is refused" "$OUT" "unknown command '--bogus'"
 [ "$RC" = 2 ] && ok "unknown argument exits 2" || fail "unknown argument exits 2 (got $RC)"
