@@ -226,7 +226,8 @@ void print_usage(std::ostream& out) {
            "  script-run                  run a library script as run_script would (sandboxed)\n"
            "  script-learn                watch a script run, propose its access: block\n"
            "  mcp-probe                   start an agent's MCP stdio servers sandboxed, list tools (--learn)\n"
-           "  machine-probe               what the machine collector would read here (read-only)\n";
+           "  machine-probe               what the machine collector would read here (read-only)\n"
+           "  fetch-stats [--days N]      what the fetch gate counted: seen vs composed URLs\n";
 }
 
 } // namespace
@@ -421,6 +422,9 @@ int main(int argc, char** argv) {
     UserStore   users(db_path);
     // What the effects gate holds for the person to approve (effects.h).
     funes::ProposalStore proposals(db_path);
+    // What the fetch gate counts (fetch_gate.h, 7.34). Counting is the point of
+    // `log` mode, so a database that cannot hold the table is a start-up error.
+    funes::fetch_gate::Stats fetch_stats(db_path);
 
     // A service token lets a non-browser caller (the WhatsApp autoresponder)
     // authenticate; it must still name a mapped jid to act as somebody. Unset
@@ -437,6 +441,7 @@ int main(int argc, char** argv) {
     // from here, so it must be set before FunesApi copies `defaults`.
     defaults.scripts_dir = scripts_dir;
     defaults.proposals = &proposals;
+    defaults.fetch_stats = &fetch_stats;
 
     // Staging (staging.h): a tainted run's host script runs against a copy,
     // kept beside memory.db for as long as its proposal waits. Probed once,

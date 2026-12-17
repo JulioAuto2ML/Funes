@@ -125,6 +125,8 @@ std::string describe_call(const std::string& tool, const nlohmann::json& args, b
     if (tool == "send_message")
         return say("send a WhatsApp to " + str(args, "recipient") + ": ",
                    "mandar un WhatsApp a " + str(args, "recipient") + ": ") + quoted(str(args, "message"), 1000);
+    if (tool == "web_fetch")
+        return say("fetch the page ", "abrir la página ") + str(args, "url");
     return tool + " " + describe_args(args);
 }
 
@@ -132,9 +134,24 @@ std::string trigger_lines(const Proposal& p, bool es) {
     if (!p.triggers.is_array() || p.triggers.empty()) return "";
     auto say = [es](const std::string& en, const std::string& sp) { return es ? sp : en; };
     std::string out;
+    bool memory_lines = false;
     for (const auto& t : p.triggers) {
         if (!t.is_object()) continue;
         const std::string kind = t.value("kind", std::string());
+        if (kind == "fetch") {
+            // 7.34, the fetch gate: no memory is involved, so nothing to verify.
+            out += (out.empty() ? "" : "\n") + std::string("   ⚠ ") +
+                   say("the URL ", "la URL ") + t.value("shown", std::string()) +
+                   say(" was composed by the model: it appears nowhere in this conversation (not in what you wrote, "
+                       "nor in any search result, page, email or memory). A URL built that way can carry data from "
+                       "the context to ",
+                       " la armó el modelo: no aparece en ningún lugar de esta conversación (ni en lo que escribiste, "
+                       "ni en resultados de búsqueda, páginas, correos o memorias). Una URL armada así puede llevar "
+                       "datos del contexto a ") +
+                   t.value("host", std::string()) + say(". Check it before approving.", ". Mirala antes de aprobar.");
+            continue;
+        }
+        memory_lines = true;
         const std::string noun =
             kind == "email" ? say("the address", "la dirección")
           : kind == "phone" ? say("the number", "el número")
@@ -157,6 +174,7 @@ std::string trigger_lines(const Proposal& p, bool es) {
                from + say(", not from what you wrote.", ", no de lo que escribiste.");
     }
     if (out.empty()) return "";
+    if (!memory_lines) return out;
     return out + say("\n   Approving it also marks those memories as verified.",
                     "\n   Al aprobar, esas memorias quedan verificadas.");
 }

@@ -156,41 +156,45 @@ void register_all_generated_tools(ToolRegistry& reg) {
     for (auto fn : generated_registry()) fn(reg);
 }
 
+ToolResult HttpTemplateTool::operator()(const json& args, const ToolContext&) const {
+    const std::string url = this->url(args);
+
+    net::ParsedUrl parsed;
+    if (!net::parse_http_url(url, parsed))
+        return {"Generated tool has an invalid URL after substitution: " + url, true};
+
+    const net::HostCheck checked = net::check_host(parsed.host);
+    if (checked.is_private && !net::local_fetch_allowed())
+        return {"Refusing to call private/loopback host '" + parsed.host +
+                "' (set FUNES_ALLOW_LOCAL_FETCH=1 to allow)", true};
+
+    // Secrets resolve here and ONLY here. The url above is built from
+    // `args` alone and is echoed back on a parse error; the body likewise
+    // carries only argument values. See the header for why widening this
+    // to the URL or body would leak the operator's shared API keys.
+    httplib::Headers hdrs = {{"User-Agent", "Mozilla/5.0 (Funes)"}};
+    for (const auto& [name, value] : headers)
+        hdrs.emplace(name, resolve_env_placeholders(value));
+
+    std::string request_body;
+    if (!body_template.empty())
+        request_body = substitute_placeholders(body_template, args,
+            [](const json& v) { return v.dump(); });
+
+    return perform_request(method, parsed, checked, hdrs, request_body);
+}
+
 ToolHandler make_http_template_tool(const std::string& method,
                                     const std::string& url_template,
                                     const std::map<std::string, std::string>& headers,
                                     const std::string& body_template) {
-    const std::string upper_method = uppercase(method);
-
-    return [upper_method, url_template, headers, body_template]
-           (const json& args, const ToolContext&) -> ToolResult {
-        const std::string url = substitute_placeholders(url_template, args,
-            [](const json& v) { return url_encode(arg_to_plain_string(v)); });
-
-        net::ParsedUrl parsed;
-        if (!net::parse_http_url(url, parsed))
-            return {"Generated tool has an invalid URL after substitution: " + url, true};
-
-        const net::HostCheck checked = net::check_host(parsed.host);
-        if (checked.is_private && !net::local_fetch_allowed())
-            return {"Refusing to call private/loopback host '" + parsed.host +
-                    "' (set FUNES_ALLOW_LOCAL_FETCH=1 to allow)", true};
-
-        // Secrets resolve here and ONLY here. The url above is built from
-        // `args` alone and is echoed back on a parse error; the body likewise
-        // carries only argument values. See the header for why widening this
-        // to the URL or body would leak the operator's shared API keys.
-        httplib::Headers hdrs = {{"User-Agent", "Mozilla/5.0 (Funes)"}};
-        for (const auto& [name, value] : headers)
-            hdrs.emplace(name, resolve_env_placeholders(value));
-
-        std::string body;
-        if (!body_template.empty())
-            body = substitute_placeholders(body_template, args,
-                [](const json& v) { return v.dump(); });
-
-        return perform_request(upper_method, parsed, checked, hdrs, body);
-    };
+    // A named callable, not a lambda, so the fetch gate (7.34) can find the
+    // URL a call will request: std::function::target<HttpTemplateTool>().
+    return HttpTemplateTool{uppercase(method), url_template, headers, body_template,
+        [url_template](const json& args) {
+            return substitute_placeholders(url_template, args,
+                [](const json& v) { return url_encode(arg_to_plain_string(v)); });
+        }};
 }
 
 } // namespace funes::tools

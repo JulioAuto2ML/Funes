@@ -338,6 +338,13 @@ add_executable(test_url_provenance test_url_provenance.cpp)
 target_link_libraries(test_url_provenance PRIVATE funes_core)
 add_test(NAME url_provenance COMMAND test_url_provenance)
 
+# http_tool_runtime.cpp is an executable-only source (see test_meta_tools above);
+# the gate test registers a generated-style tool, so it compiles it in.
+add_executable(test_fetch_gate test_fetch_gate.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/tools/http_tool_runtime.cpp)
+target_link_libraries(test_fetch_gate PRIVATE funes_core)
+add_test(NAME fetch_gate COMMAND test_fetch_gate)
+
 add_executable(test_identifier_gate test_identifier_gate.cpp)
 target_link_libraries(test_identifier_gate PRIVATE funes_core)
 add_test(NAME identifier_gate COMMAND test_identifier_gate)

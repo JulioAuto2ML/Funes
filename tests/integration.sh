@@ -652,6 +652,14 @@ check "session-cleanup needs a prefix"       "$OUT" 'at least one --prefix'
 OUT=$(FUNES_DB="$DB" "$FUNES_BIN" session-cleanup --prefix "" --apply 2>&1)
 check "an empty prefix is refused"           "$OUT" 'at least one --prefix'
 
+echo "— fetch gate (7.34): the counts the owner reads after a week"
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" fetch-stats --days 7 2>&1); RC=$?
+check "fetch-stats prints its header"         "$OUT" 'fetch gate — last 7 days'
+[ "$RC" = 0 ] && ok "fetch-stats exits 0" || fail "fetch-stats exits 0 (got $RC)"
+OUT=$(FUNES_DB="$DB" "$FUNES_BIN" fetch-stats --bogus 2>&1); RC=$?
+check "fetch-stats refuses an unknown option"  "$OUT" 'Unknown option --bogus'
+[ "$RC" = 2 ] && ok "fetch-stats unknown option exits 2" || fail "fetch-stats unknown option exits 2 (got $RC)"
+
 echo "— argv: nothing unrecognised may start the server"
 # The trap this closes: `funes --version` was not a subcommand, so it fell
 # through to "start the server" — against an unset FUNES_DB, which means a new

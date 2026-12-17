@@ -21,6 +21,7 @@
 
 #pragma once
 #include "identifiers.h"
+#include "url_provenance.h"
 #include "json.hpp"
 #include <cstdint>
 #include <map>
@@ -86,6 +87,31 @@ struct RunProvenance {
     // Destinations seen in memories and in the person's words (7.33). Inherited
     // by a delegated run whole, like `sources`.
     IdentifierProvenance ids;
+
+    // The URLs this run has seen verbatim, by where (7.34, url_provenance.h):
+    // what a fetch is compared with to tell a copied URL from a composed one.
+    // Inherited by a delegated run whole; a specialist's task text is not
+    // `person`.
+    urls::UrlProvenance urls;
+
+    // A memory the run has been shown (injected or recalled): its identifiers
+    // and its URLs.
+    void note_memory(int64_t id, const std::string& text, bool is_tainted, const std::string& origin) {
+        ids.note_memory(id, text, is_tainted, origin);
+        urls.note_text(text, is_tainted ? urls::Source::MemoryTainted : urls::Source::Memory);
+    }
+    // Text the person wrote: their message, their turns of this conversation.
+    void note_person(const std::string& text) {
+        ids.note_person(text);
+        urls.note_text(text, urls::Source::Person);
+    }
+    // What a tool returned: URLs in it count as seen, by the kind of tool
+    // (web_search → search, web_fetch → page, anything else → tool).
+    void note_result(const std::string& tool, const std::string& text) {
+        urls.note_text(text, tool == "web_search" ? urls::Source::Search
+                           : tool == "web_fetch"  ? urls::Source::Page
+                                                  : urls::Source::Tool);
+    }
 
     bool tainted() const { return !sources.empty(); }
     // For the effects gate: this run's reads, or text from earlier ones in

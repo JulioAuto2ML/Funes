@@ -32,6 +32,7 @@
 #include "mcp_client.h"
 #include "mcp_pool.h"
 #include "proposals.h"
+#include "fetch_gate.h"
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -102,6 +103,10 @@ struct AgentDefaults {
     // (effects.h, proposals.h). Null in contexts without one (most tests):
     // a call the gate stops is then refused outright rather than run.
     funes::ProposalStore* proposals = nullptr;
+
+    // Where the fetch gate counts (fetch_gate.h, 7.34). Null in contexts
+    // without one (most tests): the journal line is still written.
+    funes::fetch_gate::Stats* fetch_stats = nullptr;
 };
 
 // What a run leaves behind in the database. See FunesAgent::run.
@@ -209,6 +214,7 @@ private:
     // whether this run is a delegate — whose message is the model's task text,
     // not something the person wrote.
     funes::IdentifierProvenance inherited_ids_;
+    funes::urls::UrlProvenance  inherited_urls_;   // 7.34: the URLs it had seen
     bool                        delegated_ = false;
 
     // The effect class of one call (effects.h): built-in, script, MCP tool.
@@ -220,6 +226,11 @@ private:
     // Store the call as a proposal and say so, instead of running it.
     // The identifier gate (7.33): the call aims at a destination only a
     // tainted memory named. Stored as a proposal carrying `triggers`.
+    // The fetch gate (fetch_gate.h, 7.34): classify the URL of a web_fetch or
+    // generated HTTP tool call against what this run has seen, count and log
+    // it, and in `propose` mode hold a composed web_fetch. nullopt = go on.
+    std::optional<ToolResult> fetch_gate(const std::string& name, const nlohmann::json& args,
+                                         const ToolContext& ctx);
     ToolResult propose_identifiers(const std::string& name, const nlohmann::json& args,
                                    const ToolContext& ctx, funes::Effect effect,
                                    const std::vector<funes::IdentifierProvenance::Hit>& hits);

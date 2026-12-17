@@ -242,6 +242,11 @@ ToolResult FunesAgent::dispatch_tool(const std::string& name, const json& args,
                 ". Continue without it.", /*error=*/true};
     }
 
+    // The fetch gate (7.34): web_fetch and generated HTTP tools are Effect::None,
+    // so the gates below never see them; a URL the model composed is a channel.
+    if (ctx.provenance)
+        if (auto held = fetch_gate(name, args, ctx)) return *held;
+
     // The effects gate (effects.h): a run that has read outside content does
     // not get to act on the host or the world without the person. Checked
     // after permissions — a call the person may not make is refused, not
@@ -369,6 +374,59 @@ ToolResult FunesAgent::propose(const std::string& name, const json& args, const 
     return r;
 }
 
+std::optional<ToolResult> FunesAgent::fetch_gate(const std::string& name, const json& args,
+                                                 const ToolContext& ctx) {
+    const funes::fetch_gate::Mode mode = funes::fetch_gate::mode();
+    if (mode == funes::fetch_gate::Mode::Off) return std::nullopt;
+    const auto url = funes::fetch_gate::url_of(tools_, name, args);
+    if (!url) return std::nullopt;
+
+    funes::fetch_gate::Event ev;
+    ev.user_id     = ctx.user_id;
+    ev.agent       = cfg_.name;
+    ev.tool        = name;
+    ev.cls         = ctx.provenance->urls.classify(*url);
+    ev.tainted_run = ctx.provenance->acts_tainted();
+    ev.scheduled   = ctx.scheduled;
+
+    // Held only for a web_fetch whose URL no source in this run contains, in a
+    // run a person is in (a scheduled job is exempt, like from every gate).
+    // A fetch the tool would refuse anyway is refused, not proposed.
+    const bool hold = mode == funes::fetch_gate::Mode::Propose && ev.cls.composed() && !ev.scheduled
+                      && defaults_.proposals && funes::fetch_gate::holds_in_propose(name)
+                      && funes::fetch_gate::refusal(*url).empty();
+    ev.held = hold;
+    std::cerr << funes::fetch_gate::journal_line(ev, mode) << "\n";
+    if (defaults_.fetch_stats) {
+        try { defaults_.fetch_stats->record(ev); }
+        catch (const std::exception& e) { std::cerr << "[fetch-gate] cannot count: " << e.what() << "\n"; }
+    }
+    if (!hold) return std::nullopt;
+
+    const std::string host = ev.cls.host;
+    json triggers = json::array();
+    triggers.push_back({{"key", "fetch:composed"}, {"kind", "fetch"}, {"shown", *url}, {"host", host},
+                        {"class", ev.cls.label()}, {"memories", json::array()}});
+    const std::string read = ctx.provenance->acts_tainted() ? ctx.provenance->describe_all() : std::string();
+    const int64_t id = defaults_.proposals->create(ctx.user_id, cfg_.name, name, args, ctx.session,
+                                                   "fetch:" + ev.cls.label() + (read.empty() ? "" : ", " + read),
+                                                   funes::effect_name(funes::Effect::External), "", triggers);
+    std::cerr << "[gate] agent " << cfg_.name << " user " << ctx.user_id << ": " << name << " ("
+              << ev.cls.label() << ", host " << host << ") → proposal #" << id << ", URL composed by the model\n";
+    const std::string n = std::to_string(id);
+    ToolResult r{"NOT RUN YET — proposed as #" + n + ". The URL " + *url + " was composed by you: it appears nowhere "
+                 "in this conversation (not in the person's message, a search result, a page, an email or a "
+                 "memory), and a URL built that way can carry data out to " + host + ", so it waits for the "
+                 "person's approval before anything is fetched. The person will see the whole URL, written by "
+                 "the system, under your reply; do not describe the proposal as anything else. Tell them what "
+                 "you proposed, and that they can reply \"aprobar " + n + "\" (or \"approve " + n + "\") to run "
+                 "it, or \"rechazar " + n + "\" to drop it. Do not fetch this URL again. If another source "
+                 "will do, use a URL taken verbatim from a search result, a page or the person's message.",
+                 /*error=*/false};
+    r.proposal_id = id;
+    return r;
+}
+
 ToolResult FunesAgent::propose_identifiers(const std::string& name, const json& args,
                                            const ToolContext& ctx, funes::Effect effect,
                                            const std::vector<funes::IdentifierProvenance::Hit>& hits) {
@@ -467,6 +525,7 @@ void FunesAgent::inherit(const ToolContext& caller) {
         inherited_sources_ = caller.provenance->sources;
         inherited_earlier_ = caller.provenance->earlier;
         inherited_ids_ = caller.provenance->ids;
+        inherited_urls_ = caller.provenance->urls;
     }
     delegated_ = true;
 }
@@ -550,7 +609,8 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
     // model's task text, so it is not the person's words — only the top-level
     // run's message is.
     ctx.provenance->ids = inherited_ids_;
-    if (!delegated_ && !scheduled_) ctx.provenance->ids.note_person(user_message);
+    ctx.provenance->urls = inherited_urls_;
+    if (!delegated_ && !scheduled_) ctx.provenance->note_person(user_message);
     ctx.scheduled = scheduled_;
 
     // 1. Recall relevant memories and surface them to the UI.
@@ -573,7 +633,7 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
                 });
             }
             for (const auto& m : memories)
-                ctx.provenance->ids.note_memory(m.id, m.text, m.tainted, m.origin);
+                ctx.provenance->note_memory(m.id, m.text, m.tainted, m.origin);
             memory_block = funes::memory_list_text(memories);
             if (emit) emit("memories", {{"items", items}});
         }
@@ -623,7 +683,7 @@ std::string FunesAgent::run(const std::string& user_message, const std::string& 
     // whole run already, so what is left here is clean.
     if (!delegated_ && !scheduled_)
         for (const auto& turn : recent)
-            if (turn.role == "user") ctx.provenance->ids.note_person(turn.content);
+            if (turn.role == "user") ctx.provenance->note_person(turn.content);
 
     // 3. Build the conversation: system (+memories+summary), recent turns, user message.
     std::vector<ChatMessage> history;
@@ -1395,6 +1455,11 @@ std::string FunesAgent::run_loop(std::vector<ChatMessage>& history,
             if (ctx.provenance && !refused && !duplicate && !result.error && !result.proposal_id) {
                 const std::string origin = funes::third_party_origin(tc.name, tc.arguments);
                 if (!origin.empty() && !mcp_own_data_.count(tc.name)) ctx.provenance->sources.insert(origin);
+                // 7.34: URLs in what it returned are now seen. Not recall (its
+                // memories are noted as memories) and not read_result (the
+                // result it dereferences was noted when it came in).
+                if (tc.name != "recall" && tc.name != "read_result")
+                    ctx.provenance->note_result(tc.name, result.text);
             }
 
             // One line per call (core/tool_log.h). A permission refusal is

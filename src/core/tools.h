@@ -154,6 +154,14 @@ public:
 
     std::vector<std::string> names() const;
 
+    // The handler a tool was registered with, null for an unknown name — for
+    // code that needs to know what a tool is without running it (the fetch
+    // gate asks a generated HTTP tool which URL it would request).
+    const ToolHandler* handler(const std::string& name) const {
+        auto it = tools_.find(name);
+        return it == tools_.end() ? nullptr : &it->second.handler;
+    }
+
     // OpenAI-format tool definitions, filtered by allowlist (empty = all).
     json openai_schema(const std::vector<std::string>& allowlist = {}) const;
 

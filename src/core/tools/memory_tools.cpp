@@ -70,7 +70,7 @@ ToolResult recall_handler(MemoryStore& store, const json& args, const ToolContex
     // gate knows where each destination in it came from.
     if (ctx.provenance)
         for (const auto& m : results)
-            ctx.provenance->ids.note_memory(m.id, m.text, m.tainted, m.origin);
+            ctx.provenance->note_memory(m.id, m.text, m.tainted, m.origin);
 
     std::ostringstream oss;
     for (size_t i = 0; i < results.size(); ++i) {

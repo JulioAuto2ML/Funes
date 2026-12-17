@@ -33,6 +33,7 @@
 
 #pragma once
 #include "../tools.h"
+#include <functional>
 #include <map>
 #include <string>
 
@@ -46,6 +47,23 @@ using RegisterFn = void (*)(ToolRegistry&);
 // initialization order across translation units.
 void register_generated(RegisterFn fn);
 void register_all_generated_tools(ToolRegistry& reg);
+
+// The handler make_http_template_tool returns. Named so that the fetch gate
+// (fetch_gate.h, 7.34) can ask a registered tool which URL a call would
+// request, without running it: registry.handler(name)->target<HttpTemplateTool>().
+struct HttpTemplateTool {
+    std::string method;
+    std::string url_template;
+    std::map<std::string, std::string> headers;
+    std::string body_template;
+    // Builds the URL a call with these arguments requests (placeholders
+    // percent-encoded). A member, not a function of this file's .cpp, so that
+    // code in funes_core (the fetch gate) can call it: this file's .cpp is a
+    // source of the executable, not of the library.
+    std::function<std::string(const json&)> build_url;
+    std::string url(const json& args) const { return build_url ? build_url(args) : url_template; }
+    ToolResult operator()(const json& args, const ToolContext& ctx) const;
+};
 
 // Response text is "HTTP <status>\n<body>", body capped at 8 KB.
 ToolHandler make_http_template_tool(const std::string& method,

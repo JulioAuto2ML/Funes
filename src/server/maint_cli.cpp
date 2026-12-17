@@ -25,6 +25,9 @@
 #include <sstream>
 #include <ctime>
 #include <iostream>
+#include "../core/fetch_gate.h"
+#include <algorithm>
+#include <cctype>
 #include <map>
 #include <string>
 #include <vector>
@@ -33,7 +36,7 @@ namespace funes {
 namespace {
 
 const char* const COMMANDS[] = {"cron-cleanup", "session-cleanup", "cron-schedule", "memory-migrate", "script-run",
-                               "script-learn", "mcp-probe", "machine-probe"};
+                               "script-learn", "mcp-probe", "machine-probe", "fetch-stats"};
 
 void usage() {
     std::cerr <<
@@ -109,7 +112,16 @@ void usage() {
         "What the machine collector (src/core/host_collector.h) would read on\n"
         "this box right now: the user journal's lifecycle and error entries\n"
         "since --since, the llama-server pid files, PSI, temperatures, VRAM,\n"
-        "disks and the OOM counter. Reads only; writes no database.\n";
+        "disks and the OOM counter. Reads only; writes no database.\n"
+        "\n"
+        "  funes fetch-stats [--days N]\n"
+        "\n"
+        "What the fetch gate (src/core/fetch_gate.h, FUNES_FETCH_GATE) has counted\n"
+        "over the last N days (default 7): web_fetch and generated-tool calls by\n"
+        "class — seen:<where the URL was copied from> or composed:same_host /\n"
+        "composed:new_host — with how many carried a query string, ran in a run\n"
+        "that had read outside content, or were held as proposals. Counts only:\n"
+        "no URL, host or query is stored.\n";
 }
 
 int cmd_cron_cleanup(const std::string& db_path, const std::vector<std::string>& args) {
@@ -573,6 +585,22 @@ int cmd_machine_probe(const std::vector<std::string>& args) {
     return r.exit_code == 0 ? 0 : 1;
 }
 
+int cmd_fetch_stats(const std::string& db_path, const std::vector<std::string>& args) {
+    int days = 7;
+    for (size_t i = 0; i < args.size(); ++i) {
+        std::string v;
+        if (args[i] == "--days" && i + 1 < args.size()) v = args[++i];
+        else if (args[i].rfind("--days=", 0) == 0) v = args[i].substr(7);
+        else { std::cerr << "Unknown option " << args[i] << "\n"; return 2; }
+        const bool digits = !v.empty() && v.size() <= 4 && std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); });
+        if (!digits || std::stoi(v) < 1) { std::cerr << "--days takes a whole number of days, 1 or more\n"; return 2; }
+        days = std::stoi(v);
+    }
+    fetch_gate::Stats stats(db_path);
+    std::cout << stats.summary(days, fetch_gate::mode());
+    return 0;
+}
+
 } // namespace
 
 bool is_maint_cli_command(int argc, char** argv) {
@@ -598,6 +626,7 @@ int run_maint_cli(int argc, char** argv, const std::string& db_path,
         if (cmd == "script-learn") return cmd_script_learn(db_path, scripts_dir, workspace_dir, args);
         if (cmd == "mcp-probe")  return cmd_mcp_probe(agents_dir, workspace_dir, args);
         if (cmd == "machine-probe") return cmd_machine_probe(args);
+        if (cmd == "fetch-stats") return cmd_fetch_stats(db_path, args);
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return 1;

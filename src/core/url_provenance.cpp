@@ -24,6 +24,10 @@ Parts split(const std::string& raw) {
     while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
     const std::string url = raw.substr(a, b - a);
+    // A space or control character is not a URL (the fetch would refuse it
+    // too): it cannot be classified, let alone matched.
+    for (const unsigned char c : url)
+        if (c <= 0x20 || c == 0x7f) return p;
     size_t pos;
     if (url.size() >= 8 && lower(url.substr(0, 8)) == "https://") { p.scheme = "https"; pos = 8; }
     else if (url.size() >= 7 && lower(url.substr(0, 7)) == "http://") { p.scheme = "http"; pos = 7; }
