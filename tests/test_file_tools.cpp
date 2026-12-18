@@ -155,6 +155,119 @@ int test_read_write_file() {
     return 0;
 }
 
+// 7.37.1: the file tools open beneath the workspace fd. `fallback` forces the
+// no-openat2 path (a kernel that answers ENOSYS). The container runs as root,
+// so nothing here can pass because a permission bit said no: every refusal is
+// the link/escape rule, and each check also looks at what the outside file
+// holds afterwards.
+int run_confinement(bool fallback) {
+    funes::fsguard::set_force_no_openat2(fallback);
+    const char* tag = fallback ? "fallback" : "openat2";
+    fs::path root = fs::temp_directory_path() / (std::string("funes_test_beneath_") + tag);
+    fs::remove_all(root);
+    fs::path outside = root / "outside";
+    fs::create_directories(outside / "dir");
+    fs::create_directories(root / "ws" / "1" / "sub");
+    const fs::path home = root / "ws" / "1";
+    std::ofstream(outside / "secret.txt") << "TOPSECRET";
+    std::ofstream(outside / "dir" / "inner.txt") << "INNER";
+    std::ofstream(home / "sub" / "plain.txt") << "plain";
+
+    fs::create_symlink(outside / "secret.txt", home / "link_file");
+    fs::create_symlink(outside / "dir", home / "link_dir");
+    fs::create_symlink(outside / "secret.txt", home / "sub" / "deep_link");
+    fs::create_symlink("../outside/secret.txt", home / "rel_link");   // dangling-looking relative escape
+    fs::create_hard_link(outside / "secret.txt", home / "hard.txt");
+
+    ToolRegistry reg;
+    register_file_tools(reg, (root / "ws").string());
+    ToolContext ctx{"funes", "s1"};
+
+    auto secret = [&] { std::ifstream f(outside / "secret.txt"); std::string s; std::getline(f, s); return s; };
+
+    // read through links to outside: refused, content never shown.
+    for (const char* p : {"link_file", "sub/deep_link", "link_dir/inner.txt", "rel_link"}) {
+        auto r = reg.call("read_file", {{"path", p}}, ctx);
+        CHECK(r.error);
+        CHECK(r.text.find("TOPSECRET") == std::string::npos);
+        CHECK(r.text.find("INNER") == std::string::npos);
+    }
+    // write through links to outside, with and without overwrite/append.
+    for (const char* p : {"link_file", "sub/deep_link", "link_dir/inner.txt", "link_dir/new.txt", "rel_link"}) {
+        for (int mode = 0; mode < 3; ++mode) {
+            json a = {{"path", p}, {"content", "PWNED"}};
+            if (mode == 1) a["overwrite"] = true;
+            if (mode == 2) a["append"] = true;
+            auto w = reg.call("write_file", a, ctx);
+            CHECK(w.error);
+        }
+    }
+    CHECK(secret() == "TOPSECRET");
+    CHECK(!fs::exists(outside / "dir" / "new.txt"));
+    { std::ifstream f(outside / "dir" / "inner.txt"); std::string s; std::getline(f, s); CHECK(s == "INNER"); }
+    // parent creation never goes through a link either
+    auto wp = reg.call("write_file", {{"path", "link_dir/made/x.txt"}, {"content", "x"}}, ctx);
+    CHECK(wp.error);
+    CHECK(!fs::exists(outside / "dir" / "made"));
+
+    // list through a link to outside: refused, nothing listed.
+    auto l1 = reg.call("list_files", {{"path", "link_dir"}}, ctx);
+    CHECK(l1.error);
+    CHECK(l1.text.find("inner.txt") == std::string::npos);
+    // ...and a link in a listing is not reported as a file or directory.
+    auto l2 = reg.call("list_files", {}, ctx);
+    CHECK(!l2.error);
+    CHECK(l2.text.find("link_file") == std::string::npos);
+    CHECK(l2.text.find("link_dir") == std::string::npos);
+    CHECK(l2.text.find("sub/") != std::string::npos);
+
+    // hard-linked target: refused before anything is truncated.
+    for (bool ow : {false, true}) {
+        auto w = reg.call("write_file", {{"path", "hard.txt"}, {"content", "PWNED"}, {"overwrite", ow}}, ctx);
+        CHECK(w.error);
+        auto wa = reg.call("write_file", {{"path", "hard.txt"}, {"content", "PWNED"}, {"append", true}}, ctx);
+        CHECK(wa.error);
+    }
+    CHECK(secret() == "TOPSECRET");
+
+    // Traversal and absolute paths.
+    CHECK(reg.call("read_file", {{"path", "../../outside/secret.txt"}}, ctx).error);
+    CHECK(reg.call("read_file", {{"path", (outside / "secret.txt").string()}}, ctx).error);
+    CHECK(reg.call("write_file", {{"path", (outside / "abs.txt").string()}, {"content", "x"}}, ctx).error);
+    CHECK(!fs::exists(outside / "abs.txt"));
+    CHECK(reg.call("list_files", {{"path", outside.string()}}, ctx).error);
+    auto ra = reg.call("read_file", {{"path", (home / "sub" / "plain.txt").string()}}, ctx);
+    CHECK(!ra.error && ra.text == "plain");
+
+    // Normal operation still works: nested creation, append, read, list, sub/../.
+    auto w1 = reg.call("write_file", {{"path", "a/b/c/note.txt"}, {"content", "one"}}, ctx);
+    CHECK(!w1.error);
+    CHECK(fs::is_directory(home / "a" / "b" / "c"));
+    CHECK(!reg.call("write_file", {{"path", "a/b/c/note.txt"}, {"content", "-two"}, {"append", true}}, ctx).error);
+    auto r1 = reg.call("read_file", {{"path", "a/b/../b/c/note.txt"}}, ctx);
+    CHECK(!r1.error && r1.text == "one-two");
+    CHECK(reg.call("write_file", {{"path", "a/b/c/note.txt"}, {"content", "x"}}, ctx).error);  // exists
+    CHECK(!reg.call("write_file", {{"path", "a/b/c/note.txt"}, {"content", "three"}, {"overwrite", true}}, ctx).error);
+    CHECK(reg.call("read_file", {{"path", "a/b/c/note.txt"}}, ctx).text == "three");
+    auto l3 = reg.call("list_files", {{"path", "a/b/"}}, ctx);
+    CHECK(!l3.error && l3.text.find("c/") != std::string::npos);
+    CHECK(!reg.call("write_file", {{"path", (home / "abs_in.txt").string()}, {"content", "in"}}, ctx).error);
+    CHECK(fs::exists(home / "abs_in.txt"));
+
+    // A symlink that stays inside the workspace: works with openat2, refused
+    // (documented) by the fallback walk.
+    fs::create_symlink("sub/plain.txt", home / "inner_link");   // relative: absolute link targets are refused by RESOLVE_BENEATH
+    auto ri = reg.call("read_file", {{"path", "inner_link"}}, ctx);
+    if (fallback) CHECK(ri.error);
+    else          CHECK(!ri.error && ri.text == "plain");
+
+    funes::fsguard::set_force_no_openat2(false);
+    fs::remove_all(root);
+    return 0;
+}
+
+int test_beneath_confinement() { return run_confinement(false) | run_confinement(true); }
+
 // Minimal hand-built single-page PDF whose content stream is just
 // "Hello PDF World" — enough for pdftotext to extract real text from
 // without pulling in a PDF-generation dependency for the test.
@@ -342,6 +455,7 @@ int main() {
     rc |= test_write_confined_refuses_links();
     rc |= test_read_write_file();
     rc |= test_list_files();
+    rc |= test_beneath_confinement();
     rc |= test_pdf_extraction();
     rc |= test_pdf_no_text_extraction();
     if (rc == 0) std::cout << "test_file_tools: all tests passed\n";

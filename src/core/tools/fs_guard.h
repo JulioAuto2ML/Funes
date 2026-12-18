@@ -52,6 +52,35 @@ std::filesystem::path workspace_for(const std::filesystem::path& root,
 std::optional<std::filesystem::path> resolve(const std::filesystem::path& workspace_dir,
                                               const std::string& user_path);
 
+// Opens `user_path` (relative, or absolute but inside the workspace) with
+// `flags`/`mode` and returns the file descriptor, or -1 with `err` set and
+// errno kept (7.37.1). Unlike resolve() this is not a check followed by a
+// reopen by name: the kernel does the confinement as part of the open
+// (openat2 with RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS under an O_PATH fd of
+// the workspace), so a sandboxed child swapping a path component for a
+// symlink between "check" and "open" cannot carry the server outside.
+// Symlinks with a relative target that stays inside the workspace keep
+// working (an absolute link target is refused even if inside). On a kernel without
+// openat2 (ENOSYS) it falls back to an openat() walk with O_NOFOLLOW on every
+// component — there *every* symlink is refused, even an inside one — and
+// never to a by-name open: it fails closed.
+//
+// errno EXDEV or ELOOP means "outside the workspace / through a link". With
+// `create_parents` and O_CREAT, missing parent directories are made one
+// component at a time with mkdirat under the workspace fd (existing ones are
+// opened O_DIRECTORY|O_NOFOLLOW; no symlink is followed while creating).
+// The caller owns the fd and must fstat it: the open does not say what kind
+// of file it got.
+int open_beneath(const std::filesystem::path& workspace_dir, const std::string& user_path,
+                 int flags, unsigned mode, std::string& err, bool create_parents = false);
+
+// Where an open descriptor lives now (readlink of /proc/self/fd/N); for
+// messages and for handing a path to a child. Empty if unreadable.
+std::string path_of_fd(int fd);
+
+// Test hook: make open_beneath behave as on a kernel without openat2.
+void set_force_no_openat2(bool on);
+
 // Writes `content` to <workspace_dir>/<folder>/<name> (folder may be empty,
 // and is created if missing; both must be single path components), never
 // following a symlink on the way and refusing a target that is not a plain

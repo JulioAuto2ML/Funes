@@ -727,7 +727,7 @@ agent's own list and expands an empty agent list first.
 
 `FUNES_WORKSPACE_DIR/<user_id>/` per account. `fs_guard::workspace_for` is
 the single resolver for `read_file`, `write_file`, `execute_shell`'s cwd and
-`/api/upload` — keep it that way, because if two of them disagree about the
+`/api/upload` — keep it that way (since 7.37.1 the file tools also open beneath the workspace fd, `fsguard::open_beneath`, not by a checked name), because if two of them disagree about the
 root then `fs_guard::resolve`'s confinement check is guarding a different
 directory than the one being written to. An agent's `workspace_dir` in YAML
 nests inside the caller's workspace when relative; an absolute path is

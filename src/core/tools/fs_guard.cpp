@@ -5,9 +5,12 @@
 #include "fs_guard.h"
 #include <cerrno>
 #include <cstring>
+#include <atomic>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -74,6 +77,160 @@ bool one_component(const std::string& s) {
 }
 
 } // namespace
+
+// ---- open_beneath (7.37.1) --------------------------------------------------
+
+namespace {
+
+// <linux/openat2.h> is missing on older headers; the layout is ABI.
+struct FunesOpenHow {
+    uint64_t flags;
+    uint64_t mode;
+    uint64_t resolve;
+};
+constexpr uint64_t FUNES_RESOLVE_NO_MAGICLINKS = 0x02;
+constexpr uint64_t FUNES_RESOLVE_BENEATH       = 0x08;
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+
+std::atomic<bool> g_force_no_openat2{false};
+
+std::vector<std::string> split_components(const std::string& rel) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i <= rel.size()) {
+        size_t j = rel.find('/', i);
+        if (j == std::string::npos) j = rel.size();
+        const std::string c = rel.substr(i, j - i);
+        if (!c.empty() && c != ".") out.push_back(c);
+        i = j + 1;
+    }
+    return out;
+}
+
+// openat() component walk, no symlink followed anywhere. ".." is refused.
+int walk_open(int rootfd, const std::string& rel, int flags, unsigned mode) {
+    // No link is followed in this walk, so folding "a/../b" lexically is
+    // sound; any ".." left over is an escape.
+    const auto comps = split_components(fs::path(rel).lexically_normal().generic_string());
+    for (const auto& c : comps)
+        if (c == "..") { errno = EXDEV; return -1; }
+    if (comps.empty()) return ::openat(rootfd, ".", flags | O_CLOEXEC, mode);
+
+    int cur = ::dup(rootfd);
+    if (cur < 0) return -1;
+    for (size_t i = 0; i + 1 < comps.size(); ++i) {
+        const int next = ::openat(cur, comps[i].c_str(),
+                                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int e = errno;
+        ::close(cur);
+        if (next < 0) { errno = e; return -1; }
+        cur = next;
+    }
+    const int fd = ::openat(cur, comps.back().c_str(), flags | O_NOFOLLOW | O_CLOEXEC, mode);
+    const int e = errno;
+    ::close(cur);
+    errno = e;
+    return fd;
+}
+
+int beneath_open(int rootfd, const std::string& rel, int flags, unsigned mode) {
+    if (!g_force_no_openat2.load()) {
+        FunesOpenHow how{};
+        how.flags   = static_cast<uint64_t>(flags | O_CLOEXEC);
+        how.mode    = (flags & (O_CREAT | O_TMPFILE)) ? mode : 0;
+        how.resolve = FUNES_RESOLVE_BENEATH | FUNES_RESOLVE_NO_MAGICLINKS;
+        const long r = ::syscall(SYS_openat2, rootfd, rel.c_str(), &how, sizeof(how));
+        if (r >= 0 || errno != ENOSYS) return static_cast<int>(r);
+    }
+    return walk_open(rootfd, rel, flags, mode);
+}
+
+// mkdir -p of everything but the last component, never following a link.
+bool make_parents(int rootfd, const std::string& rel) {
+    auto comps = split_components(rel);
+    for (const auto& c : comps)
+        if (c == "..") { errno = EXDEV; return false; }
+    if (comps.size() < 2) return true;
+    int cur = ::dup(rootfd);
+    if (cur < 0) return false;
+    for (size_t i = 0; i + 1 < comps.size(); ++i) {
+        if (::mkdirat(cur, comps[i].c_str(), 0755) != 0 && errno != EEXIST) {
+            const int e = errno; ::close(cur); errno = e; return false;
+        }
+        const int next = ::openat(cur, comps[i].c_str(),
+                                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const int e = errno;
+        ::close(cur);
+        if (next < 0) { errno = e; return false; }
+        cur = next;
+    }
+    ::close(cur);
+    return true;
+}
+
+} // namespace
+
+void set_force_no_openat2(bool on) { g_force_no_openat2.store(on); }
+
+std::string path_of_fd(int fd) {
+    char buf[4096];
+    const std::string link = "/proc/self/fd/" + std::to_string(fd);
+    const ssize_t n = ::readlink(link.c_str(), buf, sizeof(buf) - 1);
+    return n > 0 ? std::string(buf, static_cast<size_t>(n)) : std::string();
+}
+
+int open_beneath(const fs::path& workspace_dir, const std::string& user_path, int flags,
+                 unsigned mode, std::string& err, bool create_parents) {
+    if (user_path.empty() || user_path.find('\0') != std::string::npos) {
+        err = "empty or invalid path";
+        errno = EINVAL;
+        return -1;
+    }
+    std::string rel = user_path;
+    if (!user_path.empty() && user_path[0] == '/') {
+        // An absolute path is accepted only lexically inside the workspace;
+        // whatever it names on disk is then judged by the kernel as a relative
+        // path, like any other.
+        std::error_code ec;
+        const fs::path given = fs::path(user_path).lexically_normal();
+        std::vector<fs::path> bases{fs::absolute(workspace_dir, ec).lexically_normal()};
+        const fs::path canon = fs::weakly_canonical(workspace_dir, ec);
+        if (!ec) bases.push_back(canon);
+        bool inside = false;
+        for (const auto& b : bases) {
+            const fs::path r = given.lexically_relative(b);
+            if (r.empty()) continue;
+            if (*r.begin() == "..") continue;
+            rel = r.string();
+            inside = true;
+            break;
+        }
+        if (!inside) {
+            err = "path is outside the workspace";
+            errno = EXDEV;
+            return -1;
+        }
+    }
+
+    const int rootfd = ::open(workspace_dir.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (rootfd < 0) {
+        err = std::string("workspace: ") + std::strerror(errno);
+        return -1;
+    }
+    int fd = beneath_open(rootfd, rel, flags, mode);
+    if (fd < 0 && errno == ENOENT && create_parents && (flags & O_CREAT)) {
+        if (make_parents(rootfd, rel)) fd = beneath_open(rootfd, rel, flags, mode);
+    }
+    const int e = errno;
+    ::close(rootfd);
+    if (fd < 0) {
+        errno = e;
+        err = std::strerror(e);
+    }
+    return fd;
+}
 
 bool write_confined(const fs::path& workspace_dir, const std::string& folder,
                     const std::string& name, const std::string& content, std::string& err) {

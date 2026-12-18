@@ -9,11 +9,16 @@
 #include "../tools.h"
 #include "fs_guard.h"
 #include "pdf_extract.h"
+#include <algorithm>
 #include <cctype>
-#include <chrono>
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <fcntl.h>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -61,33 +66,69 @@ fs::path effective_workspace(const fs::path& root, const ToolContext& ctx) {
     return funes::fsguard::workspace_for(root, ctx.user_id, ctx.workspace_dir);
 }
 
+struct Fd {
+    int fd = -1;
+    explicit Fd(int f) : fd(f) {}
+    ~Fd() { if (fd >= 0) ::close(fd); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+};
+
+// The kernel said no because the path leads outside the workspace (or through
+// a link that does): the model is told "outside", not "no such file".
+bool is_escape(int e) { return e == EXDEV || e == ELOOP; }
+
+// Since 7.37.1 the file is opened once, beneath the workspace, by the kernel
+// (fsguard::open_beneath), and everything below works on that descriptor. The
+// old resolve()-then-reopen-by-name let a sandboxed child swap a component for
+// a symlink between the check and the open.
 ToolResult read_file_handler(const fs::path& default_workspace, const json& args, const ToolContext& ctx) {
     if (!args.contains("path") || !args["path"].is_string())
         return {"Missing 'path' argument", true};
 
     const fs::path workspace = effective_workspace(default_workspace, ctx);
-    auto resolved = funes::fsguard::resolve(workspace, args["path"].get<std::string>());
-    if (!resolved)
-        return {"Refusing to read outside the workspace (" + workspace.string() + ")", true};
+    const std::string requested = args["path"].get<std::string>();
+    std::string err;
+    Fd file(funes::fsguard::open_beneath(workspace, requested,
+                                         O_RDONLY | O_NONBLOCK, 0, err));
+    if (file.fd < 0) {
+        if (is_escape(errno))
+            return {"Refusing to read outside the workspace (" + workspace.string() + ")", true};
+        return {"Not a file: " + requested, true};
+    }
+    struct stat st {};
+    if (::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode))
+        return {"Not a file: " + requested, true};
 
-    std::error_code ec;
-    if (!fs::is_regular_file(*resolved, ec))
-        return {"Not a file: " + resolved->string(), true};
+    std::string shown = funes::fsguard::path_of_fd(file.fd);
+    if (shown.empty()) shown = requested;
 
-    if (has_extension(*resolved, ".pdf"))
-        return extract_pdf_text(workspace, *resolved);
+    // The PDF tools run in a sandboxed child (Landlock confines it to the
+    // workspace) and take a path, so this one branch hands over the name; the
+    // descriptor above only proves what the name pointed at a moment ago.
+    if (has_extension(fs::path(requested), ".pdf"))
+        return extract_pdf_text(workspace, shown);
 
-    std::ifstream f(*resolved, std::ios::binary);
-    if (!f) return {"Could not open " + resolved->string(), true};
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    std::string content = ss.str();
+    std::string content;
+    {
+        char buf[65536];
+        while (content.size() <= MAX_IMAGE_BYTES) {
+            const ssize_t n = ::read(file.fd, buf, sizeof(buf));
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return {"Could not open " + shown, true};
+            }
+            if (n == 0) break;
+            content.append(buf, static_cast<size_t>(n));
+        }
+    }
+    const uintmax_t total = static_cast<uintmax_t>(st.st_size);
 
     const std::string image_mime = funes::detect_image_mime(content);
     if (!image_mime.empty()) {
         if (content.size() > MAX_IMAGE_BYTES)
-            return {"'" + resolved->string() + "' is too large to read as an image (" +
-                    std::to_string(content.size()) + " bytes, max " +
+            return {"'" + shown + "' is too large to read as an image (" +
+                    std::to_string(total) + " bytes, max " +
                     std::to_string(MAX_IMAGE_BYTES) + ")", true};
         ToolResult out;
         out.text = "Attached image below — read it visually.";
@@ -99,8 +140,8 @@ ToolResult read_file_handler(const fs::path& default_workspace, const json& args
     if (was_truncated) funes::truncate_utf8_safe(content, MAX_READ_BYTES);
 
     if (!funes::looks_like_text(content))
-        return {"'" + resolved->string() + "' looks like a binary file (" +
-                std::to_string(fs::file_size(*resolved, ec)) +
+        return {"'" + shown + "' looks like a binary file (" +
+                std::to_string(total) +
                 " bytes) — read_file only supports text.", true};
 
     if (was_truncated) content += "\n\n[content truncated at 64 KB]";
@@ -125,33 +166,28 @@ std::string suggest_free_path(const fs::path& requested, const fs::path& resolve
     return {};
 }
 
-// Relative age ("4 minutes ago"), because what the user needs to judge is
-// whether this is the file from a minute ago in this conversation or something
-// from last month, and an absolute timestamp makes them do that subtraction.
-std::string describe_age(const fs::path& p) {
-    std::error_code ec;
-    const auto mtime = fs::last_write_time(p, ec);
-    if (ec) return {};
+// Cheap because it only reads when the sizes already match, and `content` is
+// capped at MAX_WRITE_BYTES.
+bool already_holds(int fd, uintmax_t size, const std::string& content) {
+    if (size != content.size()) return false;
+    std::string have(content.size(), '\0');
+    size_t off = 0;
+    while (off < have.size()) {
+        const ssize_t n = ::pread(fd, &have[off], have.size() - off, static_cast<off_t>(off));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        off += static_cast<size_t>(n);
+    }
+    return have == content;
+}
 
-    const auto age = std::chrono::duration_cast<std::chrono::seconds>(
-        decltype(mtime)::clock::now() - mtime).count();
+std::string age_of(time_t mtime) {
+    const auto age = static_cast<long long>(std::time(nullptr)) - static_cast<long long>(mtime);
     if (age < 0)      return {};
     if (age < 90)     return "just now";
     if (age < 5400)   return std::to_string(age / 60) + " minutes ago";
     if (age < 172800) return std::to_string(age / 3600) + " hours ago";
     return std::to_string(age / 86400) + " days ago";
-}
-
-// Cheap because it only reads when the sizes already match, and `content` is
-// capped at MAX_WRITE_BYTES.
-bool already_holds(const fs::path& p, const std::string& content) {
-    std::error_code ec;
-    if (fs::file_size(p, ec) != content.size() || ec) return false;
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return false;
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return ss.str() == content;
 }
 
 // Overwriting is the one thing write_file does that destroys work nobody can
@@ -170,6 +206,10 @@ bool already_holds(const fs::path& p, const std::string& content) {
 // unattended job passes, since there is nobody to ask at 03:00 and a daily
 // report that refuses to write itself is worse than one that replaces
 // yesterday's copy.
+//
+// 7.37.1: the target is opened once beneath the workspace (see read_file) and
+// checked on the descriptor — a regular file with one link, as write_confined
+// requires — *before* anything is truncated.
 ToolResult write_file_handler(const fs::path& default_workspace, const json& args, const ToolContext& ctx) {
     if (!args.contains("path") || !args["path"].is_string())
         return {"Missing 'path' argument", true};
@@ -182,26 +222,55 @@ ToolResult write_file_handler(const fs::path& default_workspace, const json& arg
 
     const std::string requested = args["path"].get<std::string>();
     const fs::path workspace = effective_workspace(default_workspace, ctx);
-    auto resolved = funes::fsguard::resolve(workspace, requested);
-    if (!resolved)
-        return {"Refusing to write outside the workspace (" + workspace.string() + ")", true};
-
     const bool append    = args.value("append", false);
     const bool overwrite = args.value("overwrite", false);
 
-    std::error_code ec;
-    if (fs::is_directory(*resolved, ec))
-        return {"'" + requested + "' is a directory, not a file.", true};
+    const int base = O_RDWR | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0);
+    std::string err;
+    Fd file(-1);
+    bool existed = false;
+    // Open an existing file first (so "existed" is known), else create it
+    // exclusively; a race between the two gets one more round.
+    for (int attempt = 0; attempt < 3 && file.fd < 0; ++attempt) {
+        file.fd = funes::fsguard::open_beneath(workspace, requested, base, 0644, err);
+        if (file.fd >= 0) { existed = true; break; }
+        if (errno != ENOENT) break;
+        file.fd = funes::fsguard::open_beneath(workspace, requested,
+                                               base | O_CREAT | O_EXCL, 0644, err,
+                                               /*create_parents=*/true);
+        if (file.fd >= 0) break;
+        if (errno != EEXIST) break;
+    }
+    if (file.fd < 0) {
+        if (is_escape(errno))
+            return {"Refusing to write outside the workspace (" + workspace.string() + ")", true};
+        if (errno == EISDIR)
+            return {"'" + requested + "' is a directory, not a file.", true};
+        return {"Could not write " + requested + ": " + err, true};
+    }
 
-    if (!append && !overwrite && fs::is_regular_file(*resolved, ec)) {
-        if (already_holds(*resolved, content))
+    struct stat st {};
+    if (::fstat(file.fd, &st) != 0)
+        return {"Could not write " + requested, true};
+    if (S_ISDIR(st.st_mode))
+        return {"'" + requested + "' is a directory, not a file.", true};
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1)
+        return {"'" + requested + "' is not a plain file with a single link — refusing to write it.", true};
+
+    const std::string shown = [&] {
+        std::string p = funes::fsguard::path_of_fd(file.fd);
+        return p.empty() ? requested : p;
+    }();
+
+    if (existed && !append && !overwrite) {
+        if (already_holds(file.fd, static_cast<uintmax_t>(st.st_size), content))
             return {"'" + requested + "' already contains exactly this content — left unchanged."};
 
-        const std::string age  = describe_age(*resolved);
-        const std::string free = suggest_free_path(fs::path(requested), *resolved);
+        const std::string age  = age_of(st.st_mtime);
+        const std::string free = suggest_free_path(fs::path(requested), fs::path(shown));
 
         std::string msg = "'" + requested + "' already exists (" +
-                          std::to_string(fs::file_size(*resolved, ec)) + " bytes" +
+                          std::to_string(static_cast<uintmax_t>(st.st_size)) + " bytes" +
                           (age.empty() ? "" : ", modified " + age) +
                           "). Nothing was written. Ask the user which they want, then call "
                           "write_file again: replace it — same path, overwrite=true";
@@ -211,51 +280,59 @@ ToolResult write_file_handler(const fs::path& default_workspace, const json& arg
         return {msg, true};
     }
 
-    fs::create_directories(resolved->parent_path(), ec);
-
-    std::ofstream f(*resolved, append ? (std::ios::binary | std::ios::app)
-                                      : (std::ios::binary | std::ios::trunc));
-    if (!f) return {"Could not write " + resolved->string(), true};
-    f << content;
-    f.close();
+    if (!append && ::ftruncate(file.fd, 0) != 0)
+        return {"Could not write " + shown + ": " + std::strerror(errno), true};
+    size_t off = 0;
+    while (off < content.size()) {
+        const ssize_t n = ::write(file.fd, content.data() + off, content.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return {"Could not write " + shown + ": " + std::strerror(errno), true};
+        }
+        off += static_cast<size_t>(n);
+    }
 
     return {(append ? std::string("Appended ") : std::string("Wrote ")) +
-            std::to_string(content.size()) + " bytes to " + resolved->string()};
+            std::to_string(content.size()) + " bytes to " + shown};
 }
 
 ToolResult list_files_handler(const fs::path& default_workspace, const json& args, const ToolContext& ctx) {
     const std::string dir_path = args.value("path", "");
     const fs::path workspace = effective_workspace(default_workspace, ctx);
 
-    fs::path target = workspace;
-    if (!dir_path.empty()) {
-        auto resolved = funes::fsguard::resolve(workspace, dir_path);
-        if (!resolved)
+    std::string err;
+    Fd dir(funes::fsguard::open_beneath(workspace, dir_path.empty() ? "." : dir_path,
+                                        O_RDONLY | O_DIRECTORY, 0, err));
+    if (dir.fd < 0) {
+        if (is_escape(errno))
             return {"Refusing to list outside the workspace (" + workspace.string() + ")", true};
-        target = *resolved;
-    }
-
-    std::error_code ec;
-    if (!fs::is_directory(target, ec))
         return {"Not a directory: " + dir_path, true};
+    }
+    DIR* d = ::fdopendir(dir.fd);
+    if (!d) return {"Not a directory: " + dir_path, true};
+    dir.fd = -1;  // fdopendir owns it now
 
     json entries = json::array();
-    for (const auto& entry : fs::directory_iterator(target, ec)) {
-        const auto& p = entry.path();
-        const std::string name = p.filename().string();
+    while (const dirent* de = ::readdir(d)) {
+        const std::string name = de->d_name;
         if (name.empty() || name[0] == '.') continue;
 
+        // Never followed: a link is neither a file nor a directory here.
+        struct stat st {};
+        if (::fstatat(::dirfd(d), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+
         json item = {{"name", name}};
-        if (entry.is_directory(ec)) {
+        if (S_ISDIR(st.st_mode)) {
             item["type"] = "directory";
-        } else if (entry.is_regular_file(ec)) {
+        } else if (S_ISREG(st.st_mode)) {
             item["type"] = "file";
-            item["size"] = entry.file_size(ec);
+            item["size"] = static_cast<uintmax_t>(st.st_size);
         } else {
             continue;
         }
         entries.push_back(std::move(item));
     }
+    ::closedir(d);
 
     std::sort(entries.begin(), entries.end(), [](const json& a, const json& b) {
         if (a["type"] != b["type"]) return a["type"] == "directory";
