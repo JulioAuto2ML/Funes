@@ -34,7 +34,10 @@ right answer, and leave the model exactly the part that doesn't.
 
 Everything except `id` is optional; the defaults reproduce what the AI
 newsletter did before any of this was configurable. See
-[ai-pulse.yaml](ai-pulse.yaml) for the annotated version.
+[ai-pulse.yaml](ai-pulse.yaml) for the annotated version. The recency window,
+the caps, the dedup horizon and `min_count` are this file's alone (7.37.2):
+`harvest_candidates` and `publish_issue` no longer take them as arguments, so
+the curator cannot widen them on a thin day. It may still add `queries`.
 
 | Block | Field | Default | Notes |
 |---|---|---|---|

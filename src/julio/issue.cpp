@@ -1043,7 +1043,9 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
         }
     }
 
-    const int min_items = std::max(1, funes::json_int(args, "min_items", pub.min_count));
+    // The publication's floor, never the model's (7.37.2): on a thin day a
+    // settable floor is the one the model lowers to 1.
+    const int min_items = std::max(1, pub.min_count);
     // One line per call, before any check can refuse it: on 2026-10-21 an
     // issue went out with 6 of 9 items and nothing recorded how many each
     // attempt had submitted, so "the model picked too few" and "the checks
@@ -1239,10 +1241,6 @@ void register_publish_issue_tool(ToolRegistry& reg,
                                                  "publication harvested last)"}}},
                 {"date", {{"type", "string"},
                           {"description", "Issue date YYYY-MM-DD (default: the newest pool)"}}},
-                {"min_items", {{"type", "integer"},
-                               {"description", "Refuse to publish fewer than this many items. "
-                                               "Defaults to the publication's own minimum — "
-                                               "you should not normally set this."}}},
                 {"send", {{"type", "boolean"},
                           {"description", "Send the mail (default true). false renders and "
                                           "checks only."}}},

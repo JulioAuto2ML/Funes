@@ -600,15 +600,17 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
     }
     if (date.empty()) date = today_local();
 
-    const int per_query = std::clamp(funes::json_int(args, "per_query", pub.per_query), 1, 20);
-    const int max_candidates =
-        std::clamp(funes::json_int(args, "max_candidates", pub.max_candidates), 1, 40);
-    const int max_age_days = std::clamp(funes::json_int(args, "max_age_days", pub.max_age_days), 0, 30);
-    const int max_per_source = std::max(0, funes::json_int(args, "max_per_source", pub.max_per_source));
-    const int max_per_story  = std::max(0, funes::json_int(args, "max_per_story", pub.max_per_story));
-    const int dedup_issues = std::max(0, funes::json_int(args, "dedup_against_last_issues",
-                                                    pub.dedup_against_last_issues));
-    const std::string time_range = funes::json_string(args, "time_range", pub.time_range);
+    // The publication's YAML decides these, never the model (7.37.2): a
+    // recency window, a dedup horizon or a per-site cap the model can widen
+    // is one it widens on a thin day — `dedup_against_last_issues: 0` reruns
+    // yesterday's story. Arguments with these names are ignored.
+    const int per_query      = std::clamp(pub.per_query, 1, 20);
+    const int max_candidates = std::clamp(pub.max_candidates, 1, 40);
+    const int max_age_days   = std::clamp(pub.max_age_days, 0, 30);
+    const int max_per_source = std::max(0, pub.max_per_source);
+    const int max_per_story  = std::max(0, pub.max_per_story);
+    const int dedup_issues   = std::max(0, pub.dedup_against_last_issues);
+    const std::string time_range = pub.time_range;
 
     // ── 1. search ────────────────────────────────────────────────────────────
     std::vector<tavily::Query> searches;
@@ -822,27 +824,7 @@ void register_harvest_tool(ToolRegistry& reg, MemoryStore& memory,
                                                  "the caps, and scopes the 'already ran' check."}}},
                 {"date", {{"type", "string"},
                           {"description", "Issue date YYYY-MM-DD (default: today). You do not "
-                                          "need to look this up."}}},
-                {"time_range", {{"type", "string"},
-                                {"enum", json::array({"day", "week", "month", "year"})},
-                                {"description", "Search recency window (default 'day')"}}},
-                {"per_query", {{"type", "integer"}, {"minimum", 1}, {"maximum", 20},
-                               {"description", "Results per query (default 10)"}}},
-                {"max_candidates", {{"type", "integer"}, {"minimum", 1}, {"maximum", 40},
-                                    {"description", "Pool size cap (default 25)"}}},
-                {"max_age_days", {{"type", "integer"}, {"minimum", 0}, {"maximum", 30},
-                                  {"description", "Drop items published more than this many "
-                                                  "days before the issue date (default 2)"}}},
-                {"max_per_source", {{"type", "integer"}, {"minimum", 0},
-                                    {"description", "Cap candidates from any one site "
-                                                    "(default 0 = no cap)"}}},
-                {"max_per_story", {{"type", "integer"}, {"minimum", 0},
-                                   {"description", "Cap candidates covering the same story "
-                                                   "(default 2 = you still get a choice of "
-                                                   "outlet; 0 = no cap)"}}},
-                {"dedup_against_last_issues", {{"type", "integer"}, {"minimum", 0},
-                                               {"description", "Drop anything that ran in this "
-                                                               "many recent issues (default 7)"}}}
+                                          "need to look this up."}}}
             }},
             // Nothing is required: `publication` defaults to ai-pulse and
             // `queries` should normally be omitted (see its description) so the
