@@ -4,6 +4,8 @@
 
 #include "tools.h"
 #include "tools/fs_guard.h"
+#include <cerrno>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -268,6 +270,60 @@ int run_confinement(bool fallback) {
 
 int test_beneath_confinement() { return run_confinement(false) | run_confinement(true); }
 
+// 7.37.1: the helpers behind the HTTP file routes (/api/files, download,
+// delete). A swapped component is modelled by links that already point out.
+int test_route_helpers() {
+    for (bool fallback : {false, true}) {
+        funes::fsguard::set_force_no_openat2(fallback);
+        fs::path root = fs::temp_directory_path() / "funes_test_routes";
+        fs::remove_all(root);
+        const fs::path ws = root / "ws", outside = root / "outside";
+        fs::create_directories(ws / "d" / "e");
+        fs::create_directories(outside / "keep");
+        std::ofstream(outside / "keep" / "f.txt") << "KEEP";
+        std::ofstream(outside / "secret.txt") << "TOPSECRET";
+        std::ofstream(ws / "d" / "e" / "x.txt") << "x";
+        fs::create_directory_symlink(outside, ws / "lnk");
+        fs::create_symlink(outside / "secret.txt", ws / "d" / "file_lnk");
+        fs::create_symlink(outside, ws / "d" / "e" / "dir_lnk");   // link inside a tree to delete
+        std::string err;
+
+        // list: through a link refused; links not reported.
+        std::vector<funes::fsguard::DirItem> items;
+        CHECK(!funes::fsguard::list_beneath(ws, "lnk", items, err));
+        CHECK(items.empty());
+        CHECK(funes::fsguard::list_beneath(ws, "d", items, err));
+        for (const auto& it : items) CHECK(it.name != "file_lnk");
+
+        // delete through a symlinked parent: refused, outside untouched.
+        CHECK(!funes::fsguard::remove_beneath(ws, "lnk/keep", err));
+        CHECK(!funes::fsguard::remove_beneath(ws, "lnk/secret.txt", err));
+        CHECK(fs::exists(outside / "keep" / "f.txt") && fs::exists(outside / "secret.txt"));
+        // the root itself, and ".." tricks, are refused
+        CHECK(!funes::fsguard::remove_beneath(ws, ".", err));
+        CHECK(!funes::fsguard::remove_beneath(ws, "d/..", err));
+        CHECK(!funes::fsguard::remove_beneath(ws, "../outside", err));
+        CHECK(!funes::fsguard::remove_beneath(ws, ws.string(), err));
+        CHECK(fs::exists(outside / "keep" / "f.txt"));
+        // a link itself is removed as a link; a tree containing a link to
+        // outside is removed without touching what it points at.
+        CHECK(funes::fsguard::remove_beneath(ws, "d/file_lnk", err));
+        CHECK(fs::exists(outside / "secret.txt"));
+        CHECK(funes::fsguard::remove_beneath(ws, "d", err));
+        CHECK(!fs::exists(ws / "d"));
+        CHECK(fs::exists(outside / "keep" / "f.txt") && fs::exists(outside / "secret.txt"));
+        CHECK(!funes::fsguard::remove_beneath(ws, "d", err));   // gone: ENOENT
+        CHECK(errno == ENOENT);
+
+        // download side: open_beneath of a swapped-in link is refused.
+        int fd = funes::fsguard::open_beneath(ws, "lnk/secret.txt", O_RDONLY, 0, err);
+        CHECK(fd < 0);
+        fs::remove_all(root);
+    }
+    funes::fsguard::set_force_no_openat2(false);
+    return 0;
+}
+
 // Minimal hand-built single-page PDF whose content stream is just
 // "Hello PDF World" — enough for pdftotext to extract real text from
 // without pulling in a PDF-generation dependency for the test.
@@ -456,6 +512,7 @@ int main() {
     rc |= test_read_write_file();
     rc |= test_list_files();
     rc |= test_beneath_confinement();
+    rc |= test_route_helpers();
     rc |= test_pdf_extraction();
     rc |= test_pdf_no_text_extraction();
     if (rc == 0) std::cout << "test_file_tools: all tests passed\n";

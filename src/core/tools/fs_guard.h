@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace funes::fsguard {
 
@@ -77,6 +78,32 @@ int open_beneath(const std::filesystem::path& workspace_dir, const std::string& 
 // Where an open descriptor lives now (readlink of /proc/self/fd/N); for
 // messages and for handing a path to a child. Empty if unreadable.
 std::string path_of_fd(int fd);
+
+// Server-side helpers built on open_beneath (7.37.1), for the HTTP file routes
+// and write_structured. All set errno/err on failure like open_beneath.
+//
+// Replaces the contents of <workspace>/<user_path> (parents created): opened
+// beneath with O_NOFOLLOW, must be a regular file with one link, checked
+// before anything is truncated.
+bool write_beneath(const std::filesystem::path& workspace_dir, const std::string& user_path,
+                   const std::string& content, std::string& err);
+
+struct DirItem {
+    std::string name;
+    bool is_dir = false;
+    uintmax_t size = 0;
+};
+// Lists the directory (dot-names skipped; only directories and regular files,
+// links never followed or reported). `user_path` empty means the workspace.
+bool list_beneath(const std::filesystem::path& workspace_dir, const std::string& user_path,
+                  std::vector<DirItem>& out, std::string& err);
+
+// Deletes a file, a link (as a link) or a directory tree. The parent is
+// opened beneath and everything is unlinkat()/openat(O_NOFOLLOW) relative to
+// descriptors, so no component swapped mid-way can redirect the delete.
+// Refuses the workspace root (errno EINVAL). ENOENT when nothing is there.
+bool remove_beneath(const std::filesystem::path& workspace_dir, const std::string& user_path,
+                    std::string& err);
 
 // Test hook: make open_beneath behave as on a kernel without openat2.
 void set_force_no_openat2(bool on);

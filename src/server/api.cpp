@@ -19,6 +19,9 @@
 #include "../core/tools/pdf_extract.h"
 #include "httplib.h"
 #include <algorithm>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -1057,34 +1060,24 @@ void FunesApi::mount(httplib::Server& srv) {
         const fs::path workspace =
             funes::fsguard::workspace_for(workspace_dir_, user->id, "");
 
-        fs::path target = workspace;
-        if (!subpath.empty()) {
-            auto resolved = funes::fsguard::resolve(workspace, subpath);
-            if (!resolved)
-                return json_error(res, 400, "Invalid path");
-            target = *resolved;
+        // 7.37.1: opened once beneath the workspace, links never followed.
+        std::vector<funes::fsguard::DirItem> items;
+        std::string list_err;
+        if (!funes::fsguard::list_beneath(workspace, subpath, items, list_err)) {
+            if (errno == EXDEV || errno == ELOOP) return json_error(res, 400, "Invalid path");
+            return json_error(res, 404, "Not a directory");
         }
 
-        std::error_code ec;
-        if (!fs::is_directory(target, ec))
-            return json_error(res, 404, "Not a directory");
-
         json entries = json::array();
-        for (const auto& entry : fs::directory_iterator(target, ec)) {
-            const auto& p = entry.path();
-            const std::string name = p.filename().string();
-            if (name.empty() || name[0] == '.') continue;
-
-            json item = {{"name", name}};
-            if (entry.is_directory(ec)) {
+        for (const auto& it : items) {
+            json item = {{"name", it.name}};
+            if (it.is_dir) {
                 item["type"] = "directory";
-            } else if (entry.is_regular_file(ec)) {
-                item["type"] = "file";
-                item["size"] = entry.file_size(ec);
-                const std::string mime = funes::detect_image_mime_by_ext(name);
-                if (!mime.empty()) item["mime"] = mime;
             } else {
-                continue;
+                item["type"] = "file";
+                item["size"] = it.size;
+                const std::string mime = funes::detect_image_mime_by_ext(it.name);
+                if (!mime.empty()) item["mime"] = mime;
             }
             entries.push_back(std::move(item));
         }
@@ -1112,21 +1105,34 @@ void FunesApi::mount(httplib::Server& srv) {
 
         const fs::path workspace =
             funes::fsguard::workspace_for(workspace_dir_, user->id, "");
-        auto resolved = funes::fsguard::resolve(workspace, subpath);
-        if (!resolved)
-            return json_error(res, 400, "Invalid path");
-
-        std::error_code ec;
-        if (!fs::is_regular_file(*resolved, ec))
+        // 7.37.1: one open beneath the workspace, then everything on the fd.
+        std::string open_err;
+        const int dl_fd = funes::fsguard::open_beneath(workspace, subpath,
+                                                       O_RDONLY | O_NONBLOCK, 0, open_err);
+        if (dl_fd < 0) {
+            if (errno == EXDEV || errno == ELOOP) return json_error(res, 400, "Invalid path");
             return json_error(res, 404, "Not a file");
+        }
+        std::string content;
+        std::string real_path;
+        {
+            struct stat st {};
+            const bool regular = ::fstat(dl_fd, &st) == 0 && S_ISREG(st.st_mode);
+            if (regular) {
+                real_path = funes::fsguard::path_of_fd(dl_fd);
+                char buf[65536];
+                for (;;) {
+                    const ssize_t n = ::read(dl_fd, buf, sizeof(buf));
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) break;
+                    content.append(buf, static_cast<size_t>(n));
+                }
+            }
+            ::close(dl_fd);
+            if (!regular) return json_error(res, 404, "Not a file");
+        }
 
-        std::ifstream f(*resolved, std::ios::binary);
-        if (!f) return json_error(res, 500, "Could not read file");
-        std::ostringstream ss;
-        ss << f.rdbuf();
-        const std::string content = ss.str();
-
-        const std::string filename = resolved->filename().string();
+        const std::string filename = fs::path(real_path.empty() ? subpath : real_path).filename().string();
         res.set_header("Content-Disposition",
             "attachment; filename=\"" + filename + "\"");
 
@@ -1150,23 +1156,15 @@ void FunesApi::mount(httplib::Server& srv) {
 
         const fs::path workspace =
             funes::fsguard::workspace_for(workspace_dir_, user->id, "");
-        auto resolved = funes::fsguard::resolve(workspace, subpath);
-        if (!resolved)
-            return json_error(res, 400, "Invalid path");
-
-        if (fs::weakly_canonical(*resolved) == fs::weakly_canonical(workspace))
-            return json_error(res, 400, "Cannot delete the workspace root");
-
-        std::error_code ec;
-        if (fs::is_directory(*resolved, ec)) {
-            fs::remove_all(*resolved, ec);
-        } else if (fs::is_regular_file(*resolved, ec)) {
-            fs::remove(*resolved, ec);
-        } else {
-            return json_error(res, 404, "Not found");
+        // 7.37.1: the parent is opened beneath the workspace and the delete
+        // is done relative to descriptors, never through a name.
+        std::string rm_err;
+        if (!funes::fsguard::remove_beneath(workspace, subpath, rm_err)) {
+            if (errno == EINVAL) return json_error(res, 400, "Cannot delete the workspace root");
+            if (errno == EXDEV || errno == ELOOP) return json_error(res, 400, "Invalid path");
+            if (errno == ENOENT || errno == ENOTDIR) return json_error(res, 404, "Not found");
+            return json_error(res, 500, "Delete failed: " + rm_err);
         }
-
-        if (ec) return json_error(res, 500, "Delete failed: " + ec.message());
         json_reply(res, 200, {{"ok", true}});
     });
 

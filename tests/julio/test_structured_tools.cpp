@@ -325,6 +325,50 @@ int test_the_record_date_is_the_tools_not_the_models() {
     return 0;
 }
 
+// 7.37.1: the stage directory (or the entry itself) is a link into somewhere
+// the sandbox could write but the pipeline must not: nothing lands there, and
+// nothing from there is read back. Root in the container, so only the link
+// rule can refuse.
+int test_links_out_of_the_workspace_are_refused() {
+    const Env e = setup();
+    const fs::path outside = fs::temp_directory_path() / "funes_test_structured_outside";
+    fs::remove_all(outside);
+    fs::create_directories(outside);
+    std::ofstream(outside / "secret.json") << "TOPSECRET";
+    fs::create_directories(e.stage_dir.parent_path());
+    fs::create_directory_symlink(outside, e.stage_dir);   // topics/ -> outside
+
+    ToolRegistry reg;
+    register_structured_tools(reg, e.workspace.string(), e.pipelines.string());
+    ToolContext ctx{"voc-researcher", "s1"};
+    auto w = reg.call("write_structured",
+                      {{"pipeline", "demo"}, {"stage", "topic"}, {"slug", "x"},
+                       {"date", "2026-09-14"}, {"content", good_topic()}}, ctx);
+    CHECK(w.error);
+    CHECK(fs::is_empty(outside / ".") == false);          // only secret.json
+    CHECK(!fs::exists(outside / "2026-09-14-x.json"));
+
+    // An entry that is a link to a file outside is not read.
+    fs::create_symlink(outside / "secret.json", outside / "2026-09-01-leak.json");
+    auto r = reg.call("read_structured",
+                      {{"pipeline", "demo"}, {"stage", "topic"}, {"slug", "leak"}}, ctx);
+    CHECK(r.text.find("TOPSECRET") == std::string::npos);
+
+    // A hard-linked target is not truncated.
+    fs::remove(e.stage_dir);
+    fs::create_directories(e.stage_dir);
+    fs::create_hard_link(outside / "secret.json", e.stage_dir / "2026-09-14-x.json");
+    auto w2 = reg.call("write_structured",
+                       {{"pipeline", "demo"}, {"stage", "topic"}, {"slug", "x"},
+                        {"date", "2026-09-14"}, {"content", good_topic()}}, ctx);
+    CHECK(w2.error);
+    std::ifstream in(outside / "secret.json");
+    std::string s; std::getline(in, s);
+    CHECK(s == "TOPSECRET");
+    fs::remove_all(outside);
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_a_valid_write_lands_where_the_config_says();
@@ -335,6 +379,7 @@ int main() {
     rc |= test_read_lists_and_finds_without_a_path();
     rc |= test_entries_are_per_user();
     rc |= test_the_record_date_is_the_tools_not_the_models();
+    rc |= test_links_out_of_the_workspace_are_refused();
     if (rc == 0) std::cout << "test_structured_tools: all passed\n";
     return rc;
 }

@@ -24,6 +24,10 @@
 // resolver read_file/write_file/execute_shell use — see fs_guard.h for why
 // there is exactly one of those.
 
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "answer_schema.h"
 #include "pipeline.h"
 #include "tools.h"
@@ -204,17 +208,16 @@ ToolResult write_handler(const fs::path& workspace_root, const std::string& pipe
 
     const std::string relpath = funes::stage_relpath(*stage, date, slug);
     const fs::path root       = pipeline_root(workspace_root, p, ctx);
-    auto resolved = funes::fsguard::resolve(root, relpath);
-    if (!resolved)
-        return {"Refusing to write outside the pipeline workspace (" + root.string() + ")",
-                true};
-
-    std::error_code ec;
-    fs::create_directories(resolved->parent_path(), ec);
-    std::ofstream out(*resolved, std::ios::binary | std::ios::trunc);
-    if (!out) return {"Could not write " + resolved->string(), true};
-    out << body;
-    out.close();
+    // 7.37.1: parents created and the file opened beneath the pipeline
+    // workspace, checked on the descriptor (a plain file, one link) before
+    // anything is truncated.
+    std::string werr;
+    if (!funes::fsguard::write_beneath(root, relpath, body, werr)) {
+        if (errno == EXDEV || errno == ELOOP)
+            return {"Refusing to write outside the pipeline workspace (" + root.string() + ")",
+                    true};
+        return {"Could not write " + relpath + ": " + werr, true};
+    }
 
     return {"Wrote " + relpath + " (" + std::to_string(body.size()) +
             " bytes) to pipeline '" + p.id + "', stage '" + stage->name +
@@ -244,11 +247,25 @@ ToolResult read_handler(const fs::path& workspace_root, const std::string& pipel
                 "'.\n\n" + listing_text(root, p, *stage), true};
 
     const fs::path& chosen = hits.back();   // newest, by the date in the name
-    std::ifstream in(chosen, std::ios::binary);
-    if (!in) return {"Could not read " + chosen.string(), true};
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    std::string content = ss.str();
+    // 7.37.1: opened beneath the pipeline workspace, not by the listed name.
+    std::string rerr;
+    const int rfd = funes::fsguard::open_beneath(
+        root, chosen.lexically_relative(root).string(), O_RDONLY | O_NONBLOCK, 0, rerr);
+    if (rfd < 0) return {"Could not read " + chosen.string(), true};
+    std::string content;
+    {
+        struct stat st {};
+        const bool regular = ::fstat(rfd, &st) == 0 && S_ISREG(st.st_mode);
+        char buf[65536];
+        while (regular && content.size() <= MAX_READ_BYTES) {
+            const ssize_t n = ::read(rfd, buf, sizeof(buf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            content.append(buf, static_cast<size_t>(n));
+        }
+        ::close(rfd);
+        if (!regular) return {"Could not read " + chosen.string(), true};
+    }
     if (content.size() > MAX_READ_BYTES) {
         content.resize(MAX_READ_BYTES);
         content += "\n… [truncated at " + std::to_string(MAX_READ_BYTES) + " bytes]";

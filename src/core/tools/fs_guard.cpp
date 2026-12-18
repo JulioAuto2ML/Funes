@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstring>
 #include <atomic>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -230,6 +231,106 @@ int open_beneath(const fs::path& workspace_dir, const std::string& user_path, in
         err = std::strerror(e);
     }
     return fd;
+}
+
+bool write_beneath(const fs::path& workspace_dir, const std::string& user_path,
+                   const std::string& content, std::string& err) {
+    const int raw = open_beneath(workspace_dir, user_path,
+                                 O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0644, err,
+                                 /*create_parents=*/true);
+    if (raw < 0) return false;
+    Fd file(raw);
+    struct stat st {};
+    if (::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+        err = "not a plain file with a single link";
+        errno = EPERM;
+        return false;
+    }
+    if (::ftruncate(file.fd, 0) != 0) { err = std::strerror(errno); return false; }
+    size_t off = 0;
+    while (off < content.size()) {
+        const ssize_t n = ::write(file.fd, content.data() + off, content.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = std::strerror(errno);
+            return false;
+        }
+        off += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool list_beneath(const fs::path& workspace_dir, const std::string& user_path,
+                  std::vector<DirItem>& out, std::string& err) {
+    const int raw = open_beneath(workspace_dir, user_path.empty() ? "." : user_path,
+                                 O_RDONLY | O_DIRECTORY, 0, err);
+    if (raw < 0) return false;
+    DIR* d = ::fdopendir(raw);
+    if (!d) { err = std::strerror(errno); ::close(raw); return false; }
+    while (const dirent* de = ::readdir(d)) {
+        const std::string name = de->d_name;
+        if (name.empty() || name[0] == '.') continue;
+        struct stat st {};
+        if (::fstatat(::dirfd(d), name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (S_ISDIR(st.st_mode)) out.push_back({name, true, 0});
+        else if (S_ISREG(st.st_mode)) out.push_back({name, false, static_cast<uintmax_t>(st.st_size)});
+    }
+    ::closedir(d);
+    return true;
+}
+
+namespace {
+
+bool remove_tree_at(int parent, const std::string& name, std::string& err) {
+    struct stat st {};
+    if (::fstatat(parent, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        err = std::strerror(errno);
+        return false;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (::unlinkat(parent, name.c_str(), 0) != 0) { err = std::strerror(errno); return false; }
+        return true;
+    }
+    const int dfd = ::openat(parent, name.c_str(),
+                             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) { err = std::strerror(errno); return false; }
+    DIR* d = ::fdopendir(dfd);
+    if (!d) { err = std::strerror(errno); ::close(dfd); return false; }
+    std::vector<std::string> names;
+    while (const dirent* de = ::readdir(d)) {
+        const std::string n = de->d_name;
+        if (n != "." && n != "..") names.push_back(n);
+    }
+    bool ok = true;
+    for (const auto& n : names)
+        if (!remove_tree_at(::dirfd(d), n, err)) { ok = false; break; }
+    ::closedir(d);
+    if (!ok) return false;
+    if (::unlinkat(parent, name.c_str(), AT_REMOVEDIR) != 0) { err = std::strerror(errno); return false; }
+    return true;
+}
+
+} // namespace
+
+bool remove_beneath(const fs::path& workspace_dir, const std::string& user_path, std::string& err) {
+    fs::path p = fs::path(user_path).lexically_normal();
+    if (p.empty()) { err = "empty path"; errno = EINVAL; return false; }
+    if (!p.has_filename()) p = p.parent_path();   // "dir/" -> "dir"
+    const std::string name = p.filename().string();
+    if (name.empty() || name == "." || name == "..") {
+        err = "cannot delete the workspace root";
+        errno = EINVAL;
+        return false;
+    }
+    fs::path parent = p.parent_path();
+    const int raw = open_beneath(workspace_dir, parent.empty() ? "." : parent.string(),
+                                 O_RDONLY | O_DIRECTORY, 0, err);
+    if (raw < 0) return false;
+    Fd pfd(raw);
+    // An absolute path naming the workspace itself has the workspace's parent
+    // as its parent, which open_beneath already refused above.
+    if (!remove_tree_at(pfd.fd, name, err)) return false;
+    return true;
 }
 
 bool write_confined(const fs::path& workspace_dir, const std::string& folder,
