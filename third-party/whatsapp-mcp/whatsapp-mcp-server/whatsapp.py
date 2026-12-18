@@ -8,6 +8,8 @@ import json
 import audio
 
 MESSAGES_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db')
+# The pseudo-chat WhatsApp files contacts' status posts under.
+STATUS_JID = "status@broadcast"
 # Funes-local patch: moved off 8080, which is yoda's llama-server port
 # (see config/funes.conf FUNES_LLM_URL) — keep in sync with the bridge's
 # startRESTServer port in whatsapp-bridge/main.go.
@@ -173,6 +175,11 @@ def list_messages(
         if chat_jid:
             where_clauses.append("messages.chat_jid = ?")
             params.append(chat_jid)
+        if chat_jid != STATUS_JID:
+            # Contacts' status posts (stories) are not messages anyone sent
+            # the person; unasked, they filled "the last 5 messages" (Funes 7.37.4).
+            where_clauses.append("messages.chat_jid != ?")
+            params.append(STATUS_JID)
             
         if query:
             where_clauses.append("LOWER(messages.content) LIKE LOWER(?)")
@@ -349,8 +356,9 @@ def list_chats(
                 AND chats.last_message_time = messages.timestamp
             """)
             
-        where_clauses = []
-        params = []
+        # Status posts are not a chat (Funes 7.37.4).
+        where_clauses = ["chats.jid != ?"]
+        params = [STATUS_JID]
         
         if query:
             where_clauses.append("(LOWER(chats.name) LIKE LOWER(?) OR chats.jid LIKE ?)")
@@ -457,7 +465,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
                 m.is_from_me as last_is_from_me
             FROM chats c
             JOIN messages m ON c.jid = m.chat_jid
-            WHERE m.sender = ? OR c.jid = ?
+            WHERE (m.sender = ? OR c.jid = ?) AND c.jid != 'status@broadcast'
             ORDER BY c.last_message_time DESC
             LIMIT ? OFFSET ?
         """, (jid, jid, limit, page * limit))
@@ -504,7 +512,7 @@ def get_last_interaction(jid: str) -> str:
                 m.media_type
             FROM messages m
             JOIN chats c ON m.chat_jid = c.jid
-            WHERE m.sender = ? OR c.jid = ?
+            WHERE (m.sender = ? OR c.jid = ?) AND c.jid != 'status@broadcast'
             ORDER BY m.timestamp DESC
             LIMIT 1
         """, (jid, jid))
