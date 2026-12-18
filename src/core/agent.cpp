@@ -19,6 +19,7 @@
 #include "mcp_sse_client.h"
 #include "mcp_launch.h"
 #include "proposal_text.h"
+#include "mcp_result.h"
 #include "result_store.h"
 #include "run_outcome.h"
 #include "script_library.h"
@@ -331,15 +332,9 @@ ToolResult FunesAgent::dispatch_tool(const std::string& name, const json& args,
         json result = mcp_clients_[it->second].get()->call_tool(name, args);
         const bool is_error = result.contains("isError")
             && result["isError"].is_boolean() && result["isError"].get<bool>();
-        // MCP result format: {content: [{type: "text", text: "..."}]}. The
-        // server is a separate process over the wire — its "text" isn't
-        // guaranteed valid UTF-8, so it goes through dump_safe rather than a
-        // bare .dump() (which throws on invalid UTF-8 instead of degrading).
-        if (result.contains("content") && result["content"].is_array()
-            && !result["content"].empty() && result["content"][0].contains("text")
-            && result["content"][0]["text"].is_string())
-            return {result["content"][0]["text"].get<std::string>(), is_error};
-        return {funes::dump_safe(result), is_error};
+        // Every content block, not just the first: a FastMCP tool returning a
+        // list sends one block per element (mcp_result.h, 7.37.3).
+        return {funes::mcp_result_text(result), is_error};
     } catch (const std::exception& e) {
         // A timeout, a dead server or garbage on the pipe: whatever state it
         // is in, the next run does not get it (mcp_pool.h).

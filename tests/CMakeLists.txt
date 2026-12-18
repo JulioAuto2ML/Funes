@@ -353,3 +353,7 @@ add_test(NAME scheduled_gate COMMAND test_scheduled_gate)
 add_executable(test_identifier_gate test_identifier_gate.cpp)
 target_link_libraries(test_identifier_gate PRIVATE funes_core)
 add_test(NAME identifier_gate COMMAND test_identifier_gate)
+
+add_executable(test_mcp_result test_mcp_result.cpp)
+target_link_libraries(test_mcp_result PRIVATE funes_core)
+add_test(NAME mcp_result COMMAND test_mcp_result)
