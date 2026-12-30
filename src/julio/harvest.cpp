@@ -181,7 +181,18 @@ bool is_stop_word(const std::string& w) {
         "more", "most", "less", "least", "out", "off", "own", "all", "any",
         "some", "such", "who", "whom", "what", "when", "where", "why", "how",
         "amid", "says", "say", "said", "report", "reports", "reported",
-        "you", "your", "our", "their", "his", "her", "them", "they"
+        "you", "your", "our", "their", "his", "her", "them", "they",
+        // Spanish, accents folded. Without them "de los … para la" made two
+        // unrelated Spanish headlines look like one story.
+        "los", "las", "una", "uno", "unos", "unas", "del", "con", "por", "para",
+        "que", "como", "sus", "sobre", "entre", "desde", "hasta", "sin", "son",
+        "fue", "ser", "esta", "este", "esto", "estos", "estas", "mas", "pero",
+        "tras", "ante", "segun", "quien", "donde", "cuando", "porque", "muy",
+        "tan", "todo", "toda", "todos", "todas", "otro", "otra", "otros",
+        "otras", "hay", "han", "sera", "nuevo", "nueva", "nuevos", "nuevas",
+        "dice",
+        // "AI" is dropped for its length; spelled out it says as little.
+        "artificial", "intelligence", "inteligencia"
     };
     return kStop.count(w) > 0;
 }
@@ -197,6 +208,23 @@ std::string digits_for_number_word(const std::string& w) {
     for (const auto& [word, digits] : kNumbers)
         if (w == word) return digits;
     return w;
+}
+
+// The Latin-1 letters of UTF-8 text (all of Spanish) to their plain ones, so
+// "lanzó" is one token and not "lanz" with a letter missing.
+std::string fold_accents(const std::string& s) {
+    static const char* kPlain =                       // U+00C0 … U+00FF
+        "aaaaaaaceeeeiiiidnooooo ouuuuypsaaaaaaaceeeeiiiidnooooo ouuuuypy";
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = s[i];
+        if (c == 0xC3 && i + 1 < s.size()) {
+            const unsigned char next = s[i + 1];
+            if (next >= 0x80 && next <= 0xBF) { out += kPlain[next - 0x80]; ++i; continue; }
+        }
+        out += static_cast<char>(c);
+    }
+    return out;
 }
 
 // Not a linguist's stemmer — just enough that "hacked", "hacks" and "hacking"
@@ -226,7 +254,7 @@ std::vector<std::string> story_tokens(const std::string& title) {
             tokens.push_back(word);          // "3" is signal even at one character
         word.clear();
     };
-    for (unsigned char c : title) {
+    for (unsigned char c : fold_accents(title)) {
         if (std::isalnum(c)) word += static_cast<char>(std::tolower(c));
         else flush();
     }
@@ -237,16 +265,42 @@ std::vector<std::string> story_tokens(const std::string& title) {
     return tokens;
 }
 
+static size_t shared_tokens(const std::vector<std::string>& ta,
+                            const std::vector<std::string>& tb) {
+    std::vector<std::string> shared;
+    std::set_intersection(ta.begin(), ta.end(), tb.begin(), tb.end(),
+                          std::back_inserter(shared));
+    return shared.size();
+}
+
 double title_similarity(const std::string& a, const std::string& b) {
     const std::vector<std::string> ta = story_tokens(a), tb = story_tokens(b);
     if (ta.empty() || tb.empty()) return 0.0;
 
-    std::vector<std::string> shared;
-    std::set_intersection(ta.begin(), ta.end(), tb.begin(), tb.end(),
-                          std::back_inserter(shared));
-    if (shared.size() < kMinSharedTokens) return 0.0;
-    return static_cast<double>(shared.size()) /
+    const size_t shared = shared_tokens(ta, tb);
+    if (shared < kMinSharedTokens) return 0.0;
+    return static_cast<double>(shared) /
            static_cast<double>(std::min(ta.size(), tb.size()));
+}
+
+bool already_told(const std::string& title, const std::vector<std::string>& headlines) {
+    const std::vector<std::string> tokens = story_tokens(title);
+    for (const auto& h : headlines) {
+        const double similarity = title_similarity(title, h);
+        if (similarity >= kSameHeadline) return true;
+        if (similarity >= kStoryThreshold &&
+            shared_tokens(tokens, story_tokens(h)) > kMinSharedTokens)
+            return true;
+    }
+    return false;
+}
+
+bool title_is_url(const std::string& title) {
+    const size_t start = title.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return false;
+    const std::string head = lower(title.substr(start, 8));
+    return head.rfind("http://", 0) == 0 || head.rfind("https://", 0) == 0 ||
+           head.rfind("www.", 0) == 0;
 }
 
 // ── Query resolution ─────────────────────────────────────────────────────────
@@ -354,6 +408,11 @@ std::vector<Candidate> shortlist(const std::vector<tavily::Hit>& hits,
         const std::string key = canonical_url(url);
         if (seen.count(key))        { reject(url, "ran in a recent issue");   continue; }
         if (urls_taken.count(key))  { reject(url, "duplicate url");           continue; }
+        if (title_is_url(hit.title)) { reject(url, "its title is a url");     continue; }
+        if (already_told(hit.title, filter.seen_titles)) {
+            reject(url, "same story as an item in a recent issue");
+            continue;
+        }
 
         const std::string tkey = title_key(hit.title);
         if (!tkey.empty() && titles_taken.count(tkey)) {
@@ -488,7 +547,9 @@ nlohmann::json pool_record(const std::string& publication,
             {"candidates",  items}};
 }
 
-std::vector<std::string> recently_published(const std::string& issues_dir, int issues) {
+// One string field of every item in the last `issues` issue files.
+static std::vector<std::string> recent_item_field(const std::string& issues_dir, int issues,
+                                                  const char* field) {
     std::vector<std::string> out;
     if (issues <= 0) return out;
 
@@ -511,11 +572,21 @@ std::vector<std::string> recently_published(const std::string& issues_dir, int i
         try { in >> j; } catch (...) { continue; }
         if (!j.contains("items") || !j["items"].is_array()) continue;
         for (const auto& item : j["items"]) {
-            const std::string url = funes::json_string(item, "url");
-            if (!url.empty()) out.push_back(canonical_url(url));
+            std::string value = funes::json_string(item, field);
+            if (!value.empty()) out.push_back(std::move(value));
         }
     }
     return out;
+}
+
+std::vector<std::string> recently_published(const std::string& issues_dir, int issues) {
+    std::vector<std::string> out = recent_item_field(issues_dir, issues, "url");
+    for (auto& url : out) url = canonical_url(url);
+    return out;
+}
+
+std::vector<std::string> recent_headlines(const std::string& issues_dir, int issues) {
+    return recent_item_field(issues_dir, issues, "headline");
 }
 
 // ── The tool ─────────────────────────────────────────────────────────────────
@@ -651,6 +722,7 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
     filter.max_per_source = max_per_source;
     filter.max_per_story  = max_per_story;
     filter.seen           = recently_published(issues_dir.string(), dedup_issues);
+    filter.seen_titles    = recent_headlines(issues_dir.string(), dedup_issues);
 
     std::vector<Rejected> rejected;
     std::vector<Candidate> pool = shortlist(hits, filter, &rejected);
@@ -741,6 +813,10 @@ ToolResult harvest_handler(MemoryStore& memory, const std::string& default_works
     if (configured) {
         result["title"] = pub.title;
         result["select"] = {{"count", pub.count}, {"min_count", pub.min_count}};
+        if (pub.topic_caps_active(date)) {
+            result["select"]["max_per_topic"] = pub.max_per_topic;
+            if (!pub.topics_note.empty()) result["select"]["topics_note"] = pub.topics_note;
+        }
         // The voice rides back with the pool so one generic curator can produce
         // any publication: the tool knows which one this is, the agent doesn't
         // have to.

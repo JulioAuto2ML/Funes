@@ -87,6 +87,21 @@ selection:
   # from being the whole issue.
   max_per_source: 2
   max_per_story: 2
+  # From Monday 2027-01-18, when the picture test (publishing/linkedin_test.py)
+  # is over: on LinkedIn, December 2026, policy was the most published topic
+  # (49 of 189 posts) and the least seen (median 19 impressions against 36 for
+  # the rest of its day), business the most (56 against 29).
+  # The cap is enforced by publish_issue, never below min_count; the note goes
+  # to the curator with the pool, only from that date.
+  topics:
+    from: "2027-01-18"
+    max: {policy: 2}
+    note: >
+      Run at most two policy stories (laws, regulators, lawsuits, calls for
+      rules): the ones that changed something. Give business stories the room —
+      funding rounds, acquisitions, revenue, layoffs, big spending — when the
+      number or the companies tell the reader something. On funding rounds this
+      outranks the voice note. A business story still has to be about AI.
 
 artifacts:
   # Paths carry the publication id: the sender, the image tools and the posts

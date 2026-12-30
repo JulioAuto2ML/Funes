@@ -51,13 +51,16 @@ the curator cannot widen them on a thin day. It may still add `queries`.
 | | `per_query` | 10 | |
 | | `max_candidates` | 25 | the pool is sized to fit in context |
 | | `max_age_days` | 2 | |
-| | `dedup_against_last_issues` | 7 | don't run the same story twice a week |
+| | `dedup_against_last_issues` | 7 | don't run the same story twice a week: the same url, or (7.38) a headline that tells a story already run from another outlet |
 | | `exclude_domains` | none | *added to* the global social-platform list |
 | | `include_domains` | none (whole web) | restricts the search to these domains. The only language filter there is: Tavily has none, and an open Spanish query returns local TV, crypto wires and press releases. |
 | `selection` | `count` | 10 | |
 | | `min_count` | 8 | below this the issue is refused, loudly, in the run record |
 | | `max_per_source` | 0 (no cap) | |
 | | `max_per_story` | 2 | one story, two outlets, so there is a choice |
+| | `topics.max` | none | `{policy: 2}`: at most that many items of a topic in an issue. The curator labels each item (`business`, `policy`, `product`, `safety`, `research`, `other`); `publish_issue` drops the later ones over the cap, never below `min_count`. |
+| | `topics.from` | always | `YYYY-MM-DD`, the first issue the cap and the note apply to |
+| | `topics.note` | none | handed to the curator with the pool, only while the cap applies |
 | `artifacts` | `kind` | — | `posts_txt` or `newsletter_html` |
 | | `path` | — | `{workspace}` and `{iso_date}` substituted |
 | | `template` | repo default | `newsletter_html` only |

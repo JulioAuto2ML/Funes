@@ -84,6 +84,21 @@ double title_similarity(const std::string& a, const std::string& b);
 constexpr double kStoryThreshold  = 0.5;
 constexpr size_t kMinSharedTokens = 3;
 
+// Did a headline that ran in a recent issue already tell this story? A url
+// check cannot say: on 2026-12 the Spanish edition ran the Claude Opus 5.6
+// launch four times in eight days and Gemini Titanium twice under the same
+// headline, each time from another outlet. Stricter than the clustering above
+// — four shared words at kStoryThreshold, or three at kSameHeadline — because
+// here the candidate is dropped, not grouped, and a real follow-up ("Gemini
+// Helium" after "Gemini Titanium") must still run. On the 25 issues of December
+// 2026 it finds ten repeats and no false one.
+bool already_told(const std::string& title, const std::vector<std::string>& headlines);
+constexpr double kSameHeadline = 0.75;
+
+// A page whose <title> is its own address ("https://vibecoding.inc/es/…",
+// posted as a headline on 2026-12-12) has no title to publish.
+bool title_is_url(const std::string& title);
+
 // ── Dates ────────────────────────────────────────────────────────────────────
 
 // YYYY-MM-DD out of whatever the search returned — ISO-8601, RFC-1123
@@ -118,6 +133,7 @@ struct Filter {
     int         max_per_source = 0;     // 0 = no cap
     int         max_per_story  = 2;     // 0 = no cap; 2 leaves a choice of outlet
     std::vector<std::string> seen;      // canonical urls from recent issues
+    std::vector<std::string> seen_titles;  // headlines from the same issues
 };
 
 struct Rejected {
@@ -167,6 +183,9 @@ nlohmann::json pool_record(const std::string& publication,
 // `issues_dir` (newest first by filename, which is the date). A missing
 // directory is not an error — the first run of a publication has no history.
 std::vector<std::string> recently_published(const std::string& issues_dir, int issues);
+
+// The headlines of the same items, for already_told.
+std::vector<std::string> recent_headlines(const std::string& issues_dir, int issues);
 
 // ── search ───────────────────────────────────────────────────────────────────
 

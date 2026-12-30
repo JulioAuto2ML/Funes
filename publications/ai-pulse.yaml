@@ -58,7 +58,9 @@ sources:
   # 2-day age cap and the daily paywall fetch failures it starved the pool.
   dedup_against_last_issues: 4
   # Added to the global social-platform exclusions in tavily.cpp.
-  exclude_domains: []
+  # dealroom.co: its feed is deals of every kind — on 2026-12-21 it put an
+  # airport concession in Brasília and an aviation engineering firm in the issue.
+  exclude_domains: [dealroom.co]
 
 selection:
   count: 9
@@ -70,6 +72,21 @@ selection:
   max_per_source: 2
   # Two takes on one story is a choice of outlet; three is a thin issue.
   max_per_story: 2
+  # From Monday 2027-01-18, when the picture test (publishing/linkedin_test.py)
+  # is over: on LinkedIn, December 2026, policy was the most published topic
+  # (49 of 189 posts) and the least seen (median 19 impressions against 36 for
+  # the rest of its day), business the most (56 against 29).
+  # The cap is enforced by publish_issue, never below min_count; the note goes
+  # to the curator with the pool, only from that date.
+  topics:
+    from: "2027-01-18"
+    max: {policy: 2}
+    note: >
+      Run at most two policy stories (laws, regulators, lawsuits, calls for
+      rules): the ones that changed something. Give business stories the room —
+      funding rounds, acquisitions, revenue, layoffs, big spending — when the
+      number or the companies tell the reader something. On funding rounds this
+      outranks the voice note. A business story still has to be about AI.
 
 artifacts:
   - kind: posts_txt

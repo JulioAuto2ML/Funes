@@ -737,6 +737,47 @@ int test_contract_rejection_also_names_the_drops() {
 
 // ── which pool gets published ────────────────────────────────────────────────
 
+// ── topic caps ───────────────────────────────────────────────────────────────
+
+static std::vector<Selection> two_policy_items() {
+    Selection a = good_selection(), b = grounded_on_id7();
+    a.topic = b.topic = "policy";
+    return {a, b};
+}
+
+int test_a_topic_cap_drops_the_later_items() {
+    json issue;
+    std::vector<std::string> dropped;
+    CHECK(build_issue(pool_with_two_candidates(), two_policy_items(), issue, 1, &dropped,
+                      false, {{"policy", 1}}).empty());
+    CHECK(issue["items"].size() == 1);
+    CHECK(issue["items"][0]["candidate_id"] == 4);       // the first one stays
+    CHECK(issue["items"][0]["topic"] == "policy");
+    CHECK(dropped.size() == 1);
+    CHECK(dropped[0].find("at most 1 policy") != std::string::npos);
+    return 0;
+}
+
+int test_a_topic_cap_never_goes_below_the_floor() {
+    json issue;
+    CHECK(build_issue(pool_with_two_candidates(), two_policy_items(), issue, 2, nullptr,
+                      false, {{"policy", 1}}).empty());
+    CHECK(issue["items"].size() == 2);
+    return 0;
+}
+
+int test_a_topic_cap_leaves_other_and_unlabelled_items_alone() {
+    std::vector<Selection> items = two_policy_items();
+    items[0].topic = "business";
+    items[1].topic.clear();
+    json issue;
+    CHECK(build_issue(pool_with_two_candidates(), items, issue, 1, nullptr,
+                      false, {{"policy", 0}}).empty());
+    CHECK(issue["items"].size() == 2);
+    CHECK(!issue["items"][1].contains("topic"));
+    return 0;
+}
+
 int test_pool_date_uses_today_when_todays_pool_exists() {
     auto c = resolve_pool_date({"2026-08-24", "2026-08-25", "2026-08-26"}, "", "2026-08-26");
     CHECK(c.error.empty());
@@ -1010,6 +1051,9 @@ int main() {
     rc |= test_build_issue_rejects_when_too_few_survive();
     rc |= test_build_issue_still_rejects_contract_violations();
     rc |= test_contract_rejection_also_names_the_drops();
+    rc |= test_a_topic_cap_drops_the_later_items();
+    rc |= test_a_topic_cap_never_goes_below_the_floor();
+    rc |= test_a_topic_cap_leaves_other_and_unlabelled_items_alone();
     rc |= test_pool_date_uses_today_when_todays_pool_exists();
     rc |= test_pool_date_refuses_to_fall_back_to_a_stale_pool();
     rc |= test_pool_date_honours_an_explicit_older_date();

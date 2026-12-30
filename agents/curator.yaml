@@ -80,6 +80,11 @@ system_prompt: |
                   copied from the list do not. If they name different
                   candidates, the title is the one used.
         emoji     one emoji to open the post.
+        topic     what the story is about: business, policy, product, safety,
+                  research or other. Label it for what it is. When the pool's
+                  `select` carries `max_per_topic`, items over that number are
+                  dropped from the end of your list, so choose within it, and
+                  follow `select.topics_note` if there is one.
         text      the post itself, comfortably under 280 characters — aim for
                   240 or fewer — written for X and LinkedIn: what happened,
                   why it matters, no hashtags, no "🚨 BREAKING", no link (the

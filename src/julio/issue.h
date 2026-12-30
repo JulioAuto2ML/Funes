@@ -27,6 +27,7 @@
 #pragma once
 #include "json.hpp"
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,9 @@ struct Selection {
     // does, the title wins — a model that mixes up two numbers still copies
     // the text in front of it right (2026-12-10).
     std::string title;
+    // One of funes::kTopics, as the curator labels it. Optional: an item with
+    // none is never held to a cap.
+    std::string topic;
 };
 
 // A subject for an image model, not an essay. Over this it is dropped (and
@@ -131,6 +135,11 @@ std::string shorten_post(const std::string& text, size_t max_chars = kMaxPostCha
 // rejected after all and the reasons are in the returned string. `dropped` may
 // be null if the caller does not care, but publish_issue wants it for the run
 // record and for telling the model what it lost.
+// `max_per_topic` caps how many items of one topic run (Publication's, when it
+// is in force). The later ones over the cap are dropped like any other drop —
+// but only down to `min_items`: a cap is a preference, and an issue with one
+// policy story too many beats no issue.
+//
 // `trim_over_length` is what the caller sets once it has already rejected this
 // publication+date for a post that was too long. The first rejection hands the
 // model a ready-made shorter version to copy; if it comes back over the limit
@@ -148,7 +157,8 @@ std::string build_issue(const nlohmann::json& pool,
                         nlohmann::json& out,
                         int min_items = 1,
                         std::vector<std::string>* dropped = nullptr,
-                        bool trim_over_length = false);
+                        bool trim_over_length = false,
+                        const std::map<std::string, int>& max_per_topic = {});
 
 // Which pool publish_issue resolves ids against.
 //
