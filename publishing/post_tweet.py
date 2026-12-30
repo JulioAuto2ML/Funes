@@ -10,7 +10,10 @@ If <dir>/images/<publication>/<date>/<post_number>.png exists (see
 generate_images.py) it is attached to the post. An image is garnish: a missing
 file, or an upload that fails, posts text-only rather than not at all.
 
-    post_number: 1-based index of the item to publish.
+    post_number: the cron slot, 1-based. It is also the item's position in the
+                 issue, except while linkedin_test.py's test runs: then the day's
+                 plan says which item the slot posts, and whether with its image.
+                 The posted record keeps `item`, `arm` and `image` per slot.
 
 Two things changed when this moved into the repo, and both were bugs.
 
@@ -91,6 +94,7 @@ COMMENT_RETRY_DELAYS = (5, 15)
 _RETRYABLE_COMMENT_STATUS = {404, 429, 500, 502, 503, 504}
 
 sys.path.insert(0, str(SCRIPT_DIR))
+import linkedin_test                                # noqa: E402
 from publish_newsletter import issue_dir           # noqa: E402
 
 
@@ -164,7 +168,8 @@ def posted_path(work_dir: Path, publication: str, target_date: date) -> Path:
 
 
 def load_posted(work_dir: Path, publication: str, target_date: date) -> dict:
-    """{slot: {post_id, posted_at, comment: "pending"|"done", comment_error?}}.
+    """{slot: {post_id, posted_at, item, arm, image, comment: "pending"|"done",
+    comment_error?}}. Records from before 7.38 have no `item`: it was the slot.
 
     A missing file is an empty record; an unreadable one is an error. Treating
     a corrupt record as empty would let the next cron slot repost the day."""
@@ -299,8 +304,9 @@ def upload_image(path: Path, token: str, author: str) -> str:
 
 
 def post_to_linkedin(text: str, token: str, image=None, title: str = "",
-                     author: str = None) -> str:
-    """Posts `text`, with `image` attached when there is one and it uploads.
+                     author: str = None, sent: dict = None) -> str:
+    """Posts `text`, with `image` attached when there is one and it uploads;
+    `sent`, when given, gets "image": whether it did.
 
     Only the *upload* falls back to text-only. A failure creating the post
     itself is raised and never retried: it may have half gone through, and
@@ -313,6 +319,9 @@ def post_to_linkedin(text: str, token: str, image=None, title: str = "",
             asset = upload_image(image, token, author)
         except Exception as e:                       # noqa: BLE001 — reported below
             print(f"WARNING: image upload failed ({e}); posting text-only.")
+
+    if sent is not None:
+        sent["image"] = bool(asset)
 
     content = {"shareCommentary": {"text": text}, "shareMediaCategory": "NONE"}
     if asset:
@@ -417,7 +426,8 @@ def finish_comments(issue: dict, posted: dict, work_dir: Path, publication: str,
                         if v.get("post_id") and v.get("comment") not in ("done", "uncertain")), key=int):
         entry = posted[slot]
         try:
-            post_comment(entry["post_id"], comment_text(issue, int(slot)), token, author)
+            post_comment(entry["post_id"], comment_text(issue, entry.get("item", int(slot))),
+                         token, author)
         except UncertainPost as e:
             # Not asked again: a person checks whether the link is there.
             print(f"WARNING: slot {slot}'s link comment may or may not be there: {e}")
@@ -496,24 +506,38 @@ def main_with_args(args):
               f"item(s), and this is slot {post_number}.")
         return 0
 
+    try:
+        item, arm = linkedin_test.assignment(
+            work_dir, publication, target_date, post_number, item_count,
+            load_posted(work_dir, publication, target_date), save=not dry_run)
+    except RuntimeError as e:
+        print(f"ERROR: {e}")
+        return 1
+    if item > item_count:
+        print(f"Nothing to post: slot {post_number} was drawn an item the issue no longer has.")
+        return 0
+
     # Withdrawn: an item found wrong after the issue went out (the 2026-11-13
     # post naming models no page mentioned). It stays in the record, which is
     # what happened, but is not posted again — here or in Sunday's carousel.
-    if issue["items"][post_number - 1].get("withdrawn"):
+    if issue["items"][item - 1].get("withdrawn"):
         print(f"Not posting #{post_number}: the item is withdrawn "
-              f"({issue['items'][post_number - 1]['withdrawn']}).")
+              f"({issue['items'][item - 1]['withdrawn']}).")
         return 0
 
     try:
-        text = post_body(issue, post_number)
+        text = post_body(issue, item)
     except (IndexError, KeyError) as e:
         print(f"ERROR: {e}")
         return 1
 
-    image = image_path(work_dir, publication, target_date, post_number)
-    title = issue["items"][post_number - 1].get("headline", "")
+    image = (None if arm == linkedin_test.TEXT
+             else image_path(work_dir, publication, target_date, item))
+    title = issue["items"][item - 1].get("headline", "")
     print(f"Posting #{post_number} to LinkedIn:\n{text}\n")
-    print(f"first comment: {comment_text(issue, post_number)}")
+    if arm:
+        print(f"picture test: slot {post_number} posts item {item}, {arm}")
+    print(f"first comment: {comment_text(issue, item)}")
     print(f"image: {image}" if image else "no image for this slot (text-only)")
     if dry_run:
         print("[DRY RUN] nothing was posted.")
@@ -526,13 +550,13 @@ def main_with_args(args):
         return EXIT_BUSY
     try:
         return _post_slot(issue, post_number, text, image, title, work_dir, publication,
-                          target_date, force)
+                          target_date, force, item, arm)
     finally:
         lock.close()
 
 
 def _post_slot(issue, post_number, text, image, title, work_dir, publication, target_date,
-               force):
+               force, item, arm):
     try:
         posted = load_posted(work_dir, publication, target_date)
     except RuntimeError as e:
@@ -560,10 +584,12 @@ def _post_slot(issue, post_number, text, image, title, work_dir, publication, ta
         print(f"Slot {post_number} is already posted ({posted[slot]['post_id']}); "
               "not posting again.")
     else:
+        drawn = {"item": item, **({"arm": arm} if arm else {})}
+        sent = {}
         try:
-            post_id = post_to_linkedin(text, token, image, title, author=author)
+            post_id = post_to_linkedin(text, token, image, title, author=author, sent=sent)
         except UncertainPost as e:
-            posted[slot] = {"uncertain": str(e)[:300],
+            posted[slot] = {"uncertain": str(e)[:300], **drawn,
                             "attempted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
             save_posted(work_dir, publication, target_date, posted)
             print(f"UNCERTAIN: slot {post_number} may be on LinkedIn — {e}. Recorded; it will "
@@ -571,7 +597,7 @@ def _post_slot(issue, post_number, text, image, title, work_dir, publication, ta
             return EXIT_UNCERTAIN
         # Written before the comment is attempted: from here on the post is
         # public, and this record is what stops a re-run from making a second.
-        posted[slot] = {"post_id": post_id, "comment": "pending",
+        posted[slot] = {"post_id": post_id, "comment": "pending", **drawn, **sent,
                         "posted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         save_posted(work_dir, publication, target_date, posted)
         print(f"Posted successfully! Post ID: {post_id}")

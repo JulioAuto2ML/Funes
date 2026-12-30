@@ -122,6 +122,13 @@ class Newsletter(unittest.TestCase):
         self.issue(items=1, withdrawn=(1,))
         self.assertEqual([n for n in self.checks() if n.startswith("post.")], [])
 
+    def test_the_picture_tests_plan_says_which_item_a_slot_owes(self):
+        # Slot 1 was drawn item 2, which is withdrawn; slot 2 owes item 1.
+        self.issue(items=2, withdrawn=(2,))
+        self.write("posted/ai-pulse/2026-11-16.plan.json",
+                   {"1": {"item": 2, "arm": "text"}, "2": {"item": 1, "arm": "image"}})
+        self.assertEqual([n for n in self.checks() if n.startswith("post.")], ["post.ai-pulse.2"])
+
     def test_no_issue_today_is_not_this_probes_failure(self):
         self.issue(status="blocked")
         self.assertEqual([n for n in self.checks() if n.startswith("post.")], [])
