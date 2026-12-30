@@ -11,6 +11,8 @@ decides whether mail goes out.
 | `publish_issue.py` | The current path. Renders a publication's artifacts from its issue JSON, re-checks every link, sends, writes the run record. Invoked by the `publish_issue` tool. |
 | `send_newsletter.py` | Gmail SMTP. Takes `--subject` and `--recipients` from the publication config. |
 | `post_tweet.py` | One LinkedIn post per invocation, from the issue JSON — and only if the day's run record says the issue was sent (or `partial`, 7.32.2). The post is the text and image; the source link goes in the **first comment**, a second API call (see below). |
+| `linkedin_test.py` | The picture test, Mon 4 to Sat 16 January 2027 (see below): which item each slot posts, and whether with its image. Imported by `post_tweet.py`; outside the window slot N is item N. |
+| `linkedin_report.py` | Matches a LinkedIn "Post Performance" export to the posted records and compares groups of posts within each day: `linkedin_report.py EXPORT.xlsx --dir data/newsletter [--csv OUT]`. Read-only. |
 | `generate_images.py` | One LinkedIn illustration per item, from each item's `image_prompt`, through a running ComfyUI (Qwen Image 2.1). Writes `images/<pub>/<date>/<n>.png`. |
 | `run_images.sh` | The cron entry for the above: lends the GPU from the LLM for a window and always gives it back (EXIT trap). Does nothing, GPU untouched, if there is nothing to render. While the model is away, `data/llm_maintenance.json` says until when, and Funes answers "back in N minutes" instead of failing (`src/core/llm_maintenance.h`). |
 | `archive_newsletter.py` | Weekly (Sunday 04:00): everything dated more than 30 days ago — issues, runs, harvests, prompts, HTML, posts, carousels, images — into `archive/<YYYY-MM>.tar`; an original is deleted only once the tar holds it. `--dry-run` lists; restore with `tar -xf archive/2026-10.tar -C data/newsletter <path>`. |
@@ -117,6 +119,26 @@ comment is attempted:
 
 The comment is `POST /v2/socialActions/{post urn}/comments` as the member that
 posted, which needs the `w_member_social` scope the post already requires.
+
+## The picture test (7.38)
+
+On 2026-12-05 no image was rendered and that day's text-only posts were seen 1.7
+times as often as the days before: one day, so a hint. From 2027-01-04 to
+2027-01-16 `post_tweet.py` asks `linkedin_test.py`, which draws, per edition and
+day, the item each slot posts and whether it goes with its picture (half of
+them). The shuffle is there because the curator's lead always took the first
+slot, the one that does worst, so the hour and the item could not be told apart.
+The images are still rendered for every item: Sunday's carousel uses them.
+
+The draw is `posted/<pub>/<date>.plan.json`, made before the day's first post and
+never redone; a day that already had posts when this was deployed is left alone.
+Each posted entry keeps its `item`, `arm` and `image`. The dates are constants in
+`linkedin_test.py`; after `END` nothing needs undoing.
+
+To read it, from Monday 18 January: export the Post Performance table with every
+post loaded and run `linkedin_report.py`. Topics are labelled by the curator from
+7.38 on (`topic` in the issue), and the cap on policy stories
+(`selection.topics` in the publication YAML) starts on the 18th, not before.
 
 ## Illustrations (LinkedIn only)
 

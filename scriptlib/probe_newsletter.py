@@ -119,7 +119,15 @@ def posts_check(news_dir: Path, crontab: str, now: datetime):
             items = json.loads(issue.read_text(encoding="utf-8")).get("items", [])
         except (OSError, ValueError):
             continue
-        if slot > len(items) or items[slot - 1].get("withdrawn"):
+        # While the picture test runs (publishing/linkedin_test.py) the day's plan
+        # says which item a slot posts; without one, slot N is item N.
+        try:
+            plan = json.loads((news_dir / "posted" / pub / f"{today}.plan.json")
+                              .read_text(encoding="utf-8"))
+            item = int(plan[str(slot)]["item"])
+        except (OSError, ValueError, KeyError, TypeError):
+            item = slot
+        if slot > len(items) or item > len(items) or items[item - 1].get("withdrawn"):
             continue
         owed.setdefault(pub, []).append(slot)
     # One check per post owed (7.23): an incident a retry can name. The key is
