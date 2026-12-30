@@ -18,10 +18,16 @@
 // A second publication is a YAML file and a voice file, not a second agent.
 
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
 
 namespace funes {
+
+// What an item may say it is about. publish_issue's schema offers these, and a
+// cap on any other name is refused at load.
+inline const std::vector<std::string> kTopics = {
+    "business", "policy", "product", "safety", "research", "other"};
 
 struct Artifact {
     std::string kind;          // "posts_txt" | "newsletter_html"
@@ -78,6 +84,18 @@ struct Publication {
     int min_count      = 8;
     int max_per_source = 0;
     int max_per_story  = 2;
+    // selection.topics: at most this many items of a topic in one issue, from
+    // `topics_from` (YYYY-MM-DD) on; empty = from the start. The topic is what
+    // the curator says each item is (kTopics); the cap is enforced by
+    // build_issue, and `topics_note` rides back with the pool.
+    std::map<std::string, int> max_per_topic;
+    std::string topics_from;
+    std::string topics_note;
+
+    // `date` is the issue's, YYYY-MM-DD.
+    bool topic_caps_active(const std::string& date) const {
+        return !max_per_topic.empty() && date >= topics_from;
+    }
 
     std::vector<Artifact> artifacts;
     std::vector<Channel>  channels;

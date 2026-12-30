@@ -618,7 +618,8 @@ std::string build_issue(const nlohmann::json& pool,
                         nlohmann::json& out,
                         int min_items,
                         std::vector<std::string>* dropped,
-                        bool trim_over_length) {
+                        bool trim_over_length,
+                        const std::map<std::string, int>& max_per_topic) {
     if (!pool.contains("candidates") || !pool["candidates"].is_array())
         return "the candidate pool is unreadable — run harvest_candidates again";
     if (selection.empty())
@@ -807,6 +808,7 @@ std::string build_issue(const nlohmann::json& pool,
             {"evidence",     evidence},
             {"candidate_id", candidate->value("id", 0)}
         };
+        if (!sel.topic.empty()) item["topic"] = sel.topic;
         const std::string image_prompt = trim(sel.image_prompt);
         if (utf8_length(image_prompt) > kMaxImagePromptChars) {
             std::cerr << "[publish_issue] item " << n << ": image prompt is "
@@ -848,6 +850,27 @@ std::string build_issue(const nlohmann::json& pool,
         combined += "\nRewrite these posts so they say what the candidate's page "
                     "actually says, or choose different stories from the pool.";
         return combined;
+    }
+
+    // Topic caps, last item first: the curator's order is its ranking. After
+    // the floor check, so a cap can shorten an issue but never refuse one.
+    if (!max_per_topic.empty()) {
+        std::map<std::string, int> per_topic;
+        for (const auto& item : items) ++per_topic[funes::json_string(item, "topic")];
+        for (size_t i = items.size(); i-- > 0 &&
+                 static_cast<int>(items.size()) > std::max(1, min_items);) {
+            const std::string topic = funes::json_string(items[i], "topic");
+            const auto cap = max_per_topic.find(topic);
+            if (cap == max_per_topic.end() || per_topic[topic] <= cap->second) continue;
+            const std::string reason = "item " + std::to_string(items[i].value("n", 0)) +
+                " (id " + std::to_string(items[i].value("candidate_id", 0)) +
+                "): this publication runs at most " + std::to_string(cap->second) + " " +
+                topic + " item(s) an issue; dropped";
+            std::cerr << "[publish_issue] dropped " << reason << "\n";
+            drops.push_back(reason);
+            items.erase(i);
+            --per_topic[topic];
+        }
     }
 
     if (dropped) *dropped = drops;
@@ -1006,6 +1029,10 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
         sel.emoji        = funes::json_string(item, "emoji");
         sel.text         = funes::json_string(item, "text");
         sel.image_prompt = funes::json_string(item, "image_prompt");
+        // Anything not on the list is no label, not an error.
+        const std::string topic = funes::json_string(item, "topic");
+        if (std::find(funes::kTopics.begin(), funes::kTopics.end(), topic) != funes::kTopics.end())
+            sel.topic = topic;
         selection.push_back(std::move(sel));
     }
 
@@ -1082,7 +1109,10 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
     }
 
     const std::string problem = build_issue(pool, selection, issue, min_items, &dropped,
-                                            trim_over_length);
+                                            trim_over_length,
+                                            pub.topic_caps_active(date)
+                                                ? pub.max_per_topic
+                                                : std::map<std::string, int>{});
     if (!problem.empty()) {
         std::cerr << "[publish_issue] rejected: " << problem << "\n";
         // Only a length rejection arms the trim: any other reason is one the
@@ -1173,8 +1203,7 @@ ToolResult publish_issue_handler(const std::string& default_workspace,
                           " items for " + publication + " " + date + ".";
     if (!dropped.empty()) {
         summary += "\n" + std::to_string(dropped.size()) +
-                   " item(s) were dropped because no page in the pool supported "
-                   "the post text:";
+                   " item(s) were dropped:";
         for (const auto& d : dropped) summary += "\n  " + d;
     }
     return {summary + "\n" + run.output};
@@ -1221,6 +1250,15 @@ void register_publish_issue_tool(ToolRegistry& reg,
                             {"text", {{"type", "string"},
                                       {"description", "The post, under 280 characters, "
                                                       "written for X/LinkedIn"}}},
+                            {"topic", {{"type", "string"},
+                                       {"enum", funes::kTopics},
+                                       {"description",
+                                        "What the story is about: business (funding, "
+                                        "acquisitions, revenue, layoffs, spending), policy "
+                                        "(laws, regulators, governments, lawsuits, calls for "
+                                        "rules), product (a model or tool released), safety "
+                                        "(incidents, attacks, model behaviour), research, "
+                                        "other."}}},
                             {"image_prompt", {{"type", "string"},
                                               {"description",
                                                "Two or three sentences describing "
@@ -1232,7 +1270,7 @@ void register_publish_issue_tool(ToolRegistry& reg,
                                                "The photorealistic, futuristic look is "
                                                "added for you."}}}
                         }},
-                        {"required", json::array({"id", "emoji", "text", "image_prompt"})}
+                        {"required", json::array({"id", "emoji", "text", "topic", "image_prompt"})}
                     }}
                 }},
                 {"publication", {{"type", "string"},

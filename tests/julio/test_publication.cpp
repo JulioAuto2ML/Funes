@@ -283,6 +283,33 @@ int test_a_missing_voice_file_is_not_an_error() {
     return 0;
 }
 
+int test_topic_caps_are_read_and_dated() {
+    const fs::path dir = scratch();
+    write_config(dir, "t", "id: t\nselection:\n  topics:\n    from: \"2027-01-18\"\n"
+                           "    max: {policy: 2}\n    note: less policy\n");
+    Publication pub;
+    CHECK(Publication::load(dir.string(), "t", pub).empty());
+    CHECK(pub.max_per_topic.at("policy") == 2);
+    CHECK(pub.topics_note == "less policy");
+    CHECK(!pub.topic_caps_active("2027-01-16"));
+    CHECK(pub.topic_caps_active("2027-01-18"));
+
+    write_config(dir, "bad", "id: bad\nselection: {topics: {max: {politics: 2}}}\n");
+    CHECK(Publication::load(dir.string(), "bad", pub).find("not a topic") != std::string::npos);
+    write_config(dir, "bad", "id: bad\nselection: {topics: {from: 18/01/2027, max: {policy: 2}}}\n");
+    CHECK(Publication::load(dir.string(), "bad", pub).find("YYYY-MM-DD") != std::string::npos);
+    fs::remove_all(dir);
+
+    // Both shipped editions carry the cap, and neither before the test ends.
+    for (const char* id : {"ai-pulse", "ai-pulse-es"}) {
+        CHECK(Publication::load("publications", id, pub).empty());
+        CHECK(pub.max_per_topic.at("policy") == 2);
+        CHECK(!pub.topic_caps_active("2027-01-16"));
+        CHECK(!pub.topics_note.empty());
+    }
+    return 0;
+}
+
 int main() {
     int rc = 0;
     rc |= test_a_bare_config_keeps_every_default();
@@ -294,6 +321,7 @@ int main() {
     rc |= test_language_and_include_domains_are_read_and_validated();
     rc |= test_a_second_publication_needs_no_code();
     rc |= test_a_missing_voice_file_is_not_an_error();
+    rc |= test_topic_caps_are_read_and_dated();
     if (rc == 0) std::cout << "test_publication: all tests passed\n";
     return rc;
 }

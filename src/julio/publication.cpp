@@ -7,6 +7,7 @@
 
 #include "publication.h"
 #include <yaml-cpp/yaml.h>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -99,6 +100,28 @@ std::string Publication::load(const std::string& dir, const std::string& id,
         pub.min_count      = int_or(selection["min_count"], pub.min_count);
         pub.max_per_source = int_or(selection["max_per_source"], pub.max_per_source);
         pub.max_per_story  = int_or(selection["max_per_story"], pub.max_per_story);
+        if (const auto topics = selection["topics"]) {
+            pub.topics_from = str_or(topics["from"], "");
+            pub.topics_note = str_or(topics["note"], "");
+            // Compared as text with the issue's date, so its shape matters.
+            const std::string& f = pub.topics_from;
+            if (!f.empty() && (f.size() != 10 || f[4] != '-' || f[7] != '-'))
+                return path.filename().string() + ": selection.topics.from must be "
+                       "YYYY-MM-DD, not '" + f + "'";
+            if (const auto caps = topics["max"]; caps && caps.IsMap()) {
+                for (const auto& cap : caps) {
+                    const std::string topic = str_or(cap.first, "");
+                    if (std::find(kTopics.begin(), kTopics.end(), topic) == kTopics.end())
+                        return path.filename().string() + ": selection.topics.max names '" +
+                               topic + "', which is not a topic";
+                    const int most = int_or(cap.second, -1);
+                    if (most < 0)
+                        return path.filename().string() + ": selection.topics.max." + topic +
+                               " must be a number, 0 or more";
+                    pub.max_per_topic[topic] = most;
+                }
+            }
+        }
     }
 
     if (const auto artifacts = root["artifacts"]) {

@@ -269,6 +269,68 @@ int test_shortlist_drops_already_published() {
     return 0;
 }
 
+// Real headlines, December 2026. The Spanish edition ran both of these pairs,
+// from different outlets, so the url check saw nothing.
+int test_already_told() {
+    const std::vector<std::string> ran = {
+        "Google lanza Gemini Titanium, su nuevo modelo de IA para…",
+        "Claude Opus 5.6 y Sonnet 5.6: precios, pruebas y límites",
+        "Sam Altman, CEO de OpenAI, pide una agencia federal para…",
+        "Microsoft says ‘AI is slipping beyond our control’, seeks a…",
+        "El CEO de Anthropic admite que no leyó el borrador de la…",
+        "México prepara nuevas reglas para la inteligencia…",
+        "Anthropic employees donated more than $1.1M to Congress",
+    };
+    CHECK(already_told("Google lanza Gemini Titanium, su nuevo modelo de IA para ciberdefensa", ran));
+    CHECK(already_told("Anthropic lanza Opus 5.6 y Sonnet 5.6: uno quiere ser el rey", ran));
+    CHECK(already_told("Sam Altman pide una agencia federal de IA en EE.UU.", ran));
+    CHECK(already_told("Microsoft president says AI is 'slipping beyond our control'", ran));
+
+    // The same company, or the same announcement verb, is not the same story.
+    CHECK(!already_told("Google anuncia Gemini Helium, su nuevo modelo de IA con menos tokens", ran));
+    CHECK(!already_told("Anthropic admite que no tiene cómo impedir que los atacantes roben sus modelos", ran));
+    CHECK(!already_told("Anthropic pidió una ley que obligue a empresas de IA a dejar entrar evaluadores", ran));
+    CHECK(!already_told("AI agents at Anthropic now outnumber employees 8 to 1", ran));
+    CHECK(!already_told("La inteligencia artificial y las nuevas reglas de los bancos", ran));
+    CHECK(!already_told("Anything at all", {}));
+    return 0;
+}
+
+int test_story_tokens_fold_accents() {
+    CHECK(story_tokens("Lanzó") == story_tokens("lanzo"));
+    CHECK(story_tokens("PEQUEÑOS año") == story_tokens("pequenos ano"));
+    CHECK(story_tokens("inteligencia artificial para las").empty());
+    return 0;
+}
+
+int test_shortlist_drops_a_story_another_outlet_already_told() {
+    Filter f = today_filter();
+    f.seen_titles = {"Google lanza Gemini Titanium, su nuevo modelo de IA para…"};
+    std::vector<Rejected> rejected;
+    auto out = shortlist({
+        hit("Google lanza Gemini Titanium, su nuevo modelo de IA para ciberdefensa", "https://efe.com/1"),
+        hit("Mistral publica un modelo de pesos abiertos", "https://efe.com/2"),
+    }, f, &rejected);
+    CHECK(out.size() == 1);
+    CHECK(out[0].url == "https://efe.com/2");
+    CHECK(rejected.size() == 1);
+    CHECK(rejected[0].reason == "same story as an item in a recent issue");
+    return 0;
+}
+
+int test_shortlist_drops_a_title_that_is_a_url() {
+    CHECK(title_is_url("https://vibecoding.inc/es/articulos/google-releases-medgemma-2"));
+    CHECK(title_is_url("  WWW.example.com/x"));
+    CHECK(!title_is_url("HTTPS everywhere, ten years on"));
+    CHECK(!title_is_url(""));
+    std::vector<Rejected> rejected;
+    auto out = shortlist({hit("https://vibecoding.inc/es/a", "https://vibecoding.inc/es/a"),
+                          hit("A story", "https://a.com/1")}, today_filter(), &rejected);
+    CHECK(out.size() == 1);
+    CHECK(rejected[0].reason == "its title is a url");
+    return 0;
+}
+
 int test_shortlist_caps_per_source() {
     Filter f = today_filter();
     f.max_per_source = 2;
@@ -654,6 +716,10 @@ int main() {
     rc |= test_shortlist_dedups_titles();
     rc |= test_shortlist_drops_stale();
     rc |= test_shortlist_drops_already_published();
+    rc |= test_already_told();
+    rc |= test_story_tokens_fold_accents();
+    rc |= test_shortlist_drops_a_story_another_outlet_already_told();
+    rc |= test_shortlist_drops_a_title_that_is_a_url();
     rc |= test_shortlist_caps_per_source();
     rc |= test_shortlist_preserves_search_rank();
     rc |= test_shortlist_assigns_no_ids();
