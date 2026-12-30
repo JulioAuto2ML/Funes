@@ -215,7 +215,7 @@ add_executable(test_embedding_client test_embedding_client.cpp)
 target_link_libraries(test_embedding_client PRIVATE funes_core)
 add_test(NAME embedding_client COMMAND test_embedding_client)
 
-# Recall evaluation (docs/memory-plan.md, phase 1). A report, not a test: run
+# Recall evaluation (the memory plan, phase 1). A report, not a test: run
 # it by hand before and after a memory-model change, against a real embedding
 # endpoint (FUNES_EMBED_URL or --embed-url). The ctest entry runs it
 # keyword-only and checks only that it completes.

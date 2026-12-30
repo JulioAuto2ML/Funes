@@ -80,7 +80,7 @@ void usage() {
         "\n"
         "Queues the stored `User said … I replied …` memories, and the\n"
         "consolidated ones merged from them, for fact extraction\n"
-        "(docs/memory-plan.md, phase 6). The running server's\n"
+        "(the memory plan, phase 6). The running server's\n"
         "background pass does the work, one model call per exchange, when the\n"
         "machine is quiet; each log is archived (kept, out of recall) once its\n"
         "facts are stored. Reports without queueing unless --apply. --undo\n"

@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/doctor.h — a model's diagnosis, as a choice from a closed list
 // =============================================================================
-// Self-healing plan, phase H3 (docs/self-healing-plan.md). For an incident no
+// Self-healing plan, phase H3. For an incident no
 // rule in config/heal.yaml covers, the doctor asks the model one question with
 // a closed set of answers: which runbook from the catalog (heal.yaml
 // `runbooks:`), or `explain`. The model writes no command and calls no tool:

@@ -2,7 +2,7 @@
 // src/server/user_cli.h — admin account management from the command line
 // =============================================================================
 //
-// User management is CLI-only by design (docs/dev-plan-users-permissions.md):
+// User management is CLI-only by design (the 4.0 users plan):
 // this is a household appliance, not a SaaS, so there is no self-registration
 // and no user-CRUD API. The admin creates accounts here and hands out
 // credentials. That keeps the authenticated HTTP surface to one endpoint.

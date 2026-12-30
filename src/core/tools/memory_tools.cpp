@@ -18,7 +18,7 @@ ToolResult remember_handler(MemoryStore& store, const json& args, const ToolCont
         || args["text"].get<std::string>().empty())
         return {"Missing or invalid 'text' argument", /*error=*/true};
 
-    // One sentence, not a document (docs/memory-plan.md, phase 2). Counted in
+    // One sentence, not a document (the memory plan, phase 2). Counted in
     // characters so Spanish isn't charged twice for its accents. A paragraph
     // stored here is recalled whole into every prompt it matches; the text
     // belongs in a file and the memory in a sentence that points at it.

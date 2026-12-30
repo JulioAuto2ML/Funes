@@ -39,7 +39,7 @@ namespace {
 
 // Blunt on purpose: this runs
 // unattended against a local model, and every hedge it is allowed becomes a
-// stored memory. The rules are the defects in docs/memory-plan.md, in order:
+// stored memory. The rules are the defects in the memory plan, in order:
 // no exchanges, no meta, no negatives, no relative dates.
 const char* const kSystem =
     "You maintain a long-term memory of facts about one person, built from their "

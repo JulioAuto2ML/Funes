@@ -565,7 +565,7 @@ to the changes before it. Admins read it with `host_changes` (no model) and
 `machine_recall`; `funes machine-probe` shows what the sources see. Log text is
 hostile: quoted, capped, tainted.
 
-7.18 starts the self-healing plan (`docs/self-healing-plan.md`, phase H0 only:
+7.18 starts the self-healing plan (phase H0 only:
 noticing, no repairs). `src/core/probes.h` runs library scripts with a
 `probe:` block (`scriptlib/probe_*`, in their own sandbox, never by a model)
 and a built-in `jobs` probe; `src/core/incidents.h` keeps one open incident

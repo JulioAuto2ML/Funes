@@ -36,7 +36,7 @@ access:
 
 # Watched on every real call: it replaces the live Alexa
 # feed when run, so it is learned from use, not from a probe. Fold with `funes script-learn publish_briefing --from-log`, commit
-# the connect: list, then drop this (docs/ROADMAP.md item 3).
+# the connect: list, then drop this (docs/ROADMAP.md, section 2).
 learn: true
 
 env:

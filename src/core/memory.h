@@ -205,7 +205,7 @@ public:
     // through them. Since 7.27 only code writes links — the host collector's
     // "this failure followed this change" (main.cpp). The model-judged ones
     // the 5.0 backfill wrote were removed: on yoda's traffic they changed 21
-    // of 648 top-6 slots and improved none (docs/memory-plan.md).
+    // of 648 top-6 slots and improved none (the memory plan).
     //
     // Both endpoints must belong to the caller, checked in the SQL like every
     // other predicate here (see the class comment). A link is written directed
@@ -231,7 +231,7 @@ public:
     std::vector<Link> links_of(int64_t user_id, int64_t id);
     int64_t count_links(int64_t user_id);
 
-    // ── Fact extraction queue (7.2, docs/memory-plan.md phase 4) ─────────────
+    // ── Fact extraction queue (7.2, the memory plan phase 4) ─────────────
     // A person's exchange is not stored as a memory any more; it is queued,
     // and a background pass (fact_extraction.h) asks the model which durable
     // facts it established. Queued in the database rather than in memory so a

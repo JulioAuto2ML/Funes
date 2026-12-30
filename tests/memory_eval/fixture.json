@@ -1,5 +1,5 @@
 {
-  "about": "Synthetic pool shaped like yoda's on 2026-11-10 (docs/memory-plan.md): 3 of 4 memories are exchanges, the most-recalled ones are meta chats and attachments, a stale negative sits beside the fact it contradicts, a job description was superseded but both remain, and some tool memories were copied out of web pages. Invented content, real shapes — the real pool is personal and stays out of git.",
+  "about": "Synthetic pool shaped like yoda's on 2026-11-10 (the memory plan): 3 of 4 memories are exchanges, the most-recalled ones are meta chats and attachments, a stale negative sits beside the fact it contradicts, a job description was superseded but both remain, and some tool memories were copied out of web pages. Invented content, real shapes — the real pool is personal and stays out of git.",
 
   "memories": [
     {"key": "name",          "source": "user", "text": "El usuario se llama Julio."},

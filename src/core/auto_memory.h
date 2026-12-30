@@ -6,7 +6,7 @@
 // evaluation (tests/memory_eval) stores its fixture exchanges exactly the way
 // the agent does — a change to this function shows up in the eval's numbers.
 //
-// Bounded since 7.1 (docs/memory-plan.md, phase 2). The user half used to be
+// Bounded since 7.1 (the memory plan, phase 2). The user half used to be
 // stored whole, so an attached document became the memory: 14.5k chars on
 // yoda, too long to embed and a quarter of a small model's context if
 // recalled. Attachments are now kept as their name — the file itself is in

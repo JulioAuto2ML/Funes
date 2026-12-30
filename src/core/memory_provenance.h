@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/memory_provenance.h — where a memory came from
 // =============================================================================
-// docs/memory-plan.md, phase 3. Until 7.1 a memory knew only its `source`
+// the memory plan, phase 3. Until 7.1 a memory knew only its `source`
 // (user / tool / auto / consolidated), and `tool` meant "the model called
 // remember" — whether it was writing down something the person said or
 // copying a sentence out of a web page it had just fetched. Both were weighted

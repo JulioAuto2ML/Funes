@@ -1,7 +1,7 @@
 // =============================================================================
 // tests/test_memory_provenance.cpp — a page's claim is not the person's fact
 // =============================================================================
-// docs/memory-plan.md, phase 3; closes 5.0.1 review item #8. A run that has
+// the memory plan, phase 3; closes 5.0.1 review item #8. A run that has
 // read third-party content (a web page, a search, an email, another agent's
 // answer) and then calls remember writes down what the model chose to copy.
 // Before 7.1 that was stored as source=tool at weight 1.3 — the same as

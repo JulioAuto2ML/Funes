@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/heal.h — what to do when an incident opens (self-healing H2)
 // =============================================================================
-// docs/self-healing-plan.md, phase H2. A probe opens an incident (probes.h);
+// the self-healing plan, phase H2. A probe opens an incident (probes.h);
 // this decides, from a policy an admin writes (config/heal.yaml), what Funes
 // does about it — with no model involved:
 //

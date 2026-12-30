@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/guardian.h — asking the guardian before Funes changes itself
 // =============================================================================
-// Self-healing plan, phase H1 (docs/self-healing-plan.md). The guardian is a
+// Self-healing plan, phase H1. The guardian is a
 // separate program (scripts/funes_guardian.py, run every minute by its own
 // systemd timer) that snapshots what a change may touch, watches the change
 // for a while, and puts the snapshot back if Funes stops answering or an

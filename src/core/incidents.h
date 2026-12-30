@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/incidents.h — what is broken right now, and who has been told
 // =============================================================================
-// Self-healing plan, phase H0 (docs/self-healing-plan.md). Probes (probes.h)
+// Self-healing plan, phase H0. Probes (probes.h)
 // report checks — "the LinkedIn token has 2 days left", "bridge :8091 does not
 // answer" — and this store turns a stream of results into incidents: one open
 // incident per failing check, however many times the check runs while it

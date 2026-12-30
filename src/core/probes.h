@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/probes.h — noticing that something broke, without a model
 // =============================================================================
-// Self-healing plan, phase H0 (docs/self-healing-plan.md). A probe is a check
+// Self-healing plan, phase H0. A probe is a check
 // that runs on a timer and says what is wrong in one line. Two kinds:
 //
 //   A script probe is a library script (scriptlib/) whose manifest has a

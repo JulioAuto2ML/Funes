@@ -1,7 +1,7 @@
 // =============================================================================
 // tests/memory_eval/memory_eval.cpp — how good is recall, in numbers
 // =============================================================================
-// docs/memory-plan.md, phase 1. Before this nothing measured recall: the 1.3
+// the memory plan, phase 1. Before this nothing measured recall: the 1.3
 // source weight was tuned by hand against one query, and no change to the
 // memory model could be shown to help or hurt. This loads a fixture pool into
 // a throwaway database through the same write path the agent uses

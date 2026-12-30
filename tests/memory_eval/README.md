@@ -1,6 +1,6 @@
 # memory_eval — recall, measured
 
-Phase 1 of [docs/memory-plan.md](../../docs/memory-plan.md). A report, not a
+Phase 1 of the memory plan (removed from the tree: `git show b441711:docs/memory-plan.md`). A report, not a
 pass/fail test: run it before and after a change to the memory model and put
 the numbers in the commit.
 
@@ -65,7 +65,7 @@ whose vectors score the 7.1 pool at 0.858 / 0.700 / 0.100 / 0.100.
 # memory_lab — what recall hands the model, and what the model does with it
 
 `memory_eval` scores a top k against labels. `memory_lab` is for asking *why*
-(7.26, docs/memory-plan.md "Memory lab, 2026-12-10"):
+(7.26, the memory plan "Memory lab, 2026-12-10"):
 
 ```bash
 QP=$'Instruct: Given a message someone sent to their personal assistant, retrieve stored facts about them that help answer it\nQuery: '

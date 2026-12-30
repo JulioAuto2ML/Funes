@@ -2,7 +2,7 @@
 // src/core/users.h — accounts, auth tokens, and WhatsApp identity mapping
 // =============================================================================
 //
-// Phase 1 of docs/dev-plan-users-permissions.md. Three tables in the same
+// Phase 1 of the 4.0 users plan. Three tables in the same
 // SQLite file MemoryStore uses:
 //
 //   users       — id, username, display_name, password_hash, role, permissions

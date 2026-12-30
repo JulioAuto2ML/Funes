@@ -1,7 +1,7 @@
 // =============================================================================
 // tests/test_users.cpp — users, auth tokens, and WhatsApp jid mapping
 // =============================================================================
-// Phase 1 of the 4.0 users & permissions plan (docs/dev-plan-users-permissions.md).
+// Phase 1 of the 4.0 users & permissions plan.
 //
 // The invariants worth asserting are the ones that turn into security bugs if
 // they regress: a token must not outlive its expiry, revoking must actually

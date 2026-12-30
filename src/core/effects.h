@@ -1,7 +1,7 @@
 // =============================================================================
 // src/core/effects.h — what a tool call does to the world, and who must agree
 // =============================================================================
-// OS plan, phase 6 (docs/os-plan.md, pillar 3). Every tool call, script and
+// OS plan, phase 6 (pillar 3). Every tool call, script and
 // MCP tool has an effect class:
 //
 //   none       reads, or computes; nothing outside the run changes

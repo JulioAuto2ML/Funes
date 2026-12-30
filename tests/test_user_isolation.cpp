@@ -1,7 +1,7 @@
 // =============================================================================
 // tests/test_user_isolation.cpp — one account must never see another's data
 // =============================================================================
-// Phase 2 of docs/dev-plan-users-permissions.md. These are the assertions that
+// Phase 2 of the 4.0 users plan. These are the assertions that
 // turn into a privacy breach rather than a bug if they regress, so they get
 // their own file instead of a corner of test_memory.cpp.
 //

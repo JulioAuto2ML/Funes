@@ -24,7 +24,7 @@
 # A doctor's choice is always proposed, never acted on.
 #
 # This file is the admin's, like the agents: nothing Funes runs can write it.
-# Raise a level when a rule has earned it (docs/self-healing-plan.md, "the
+# Raise a level when a rule has earned it (the self-healing plan, "the
 # ladder").
 # =============================================================================
 

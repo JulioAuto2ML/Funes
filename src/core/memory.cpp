@@ -268,7 +268,7 @@ void MemoryStore::migrate() {
     // the first remember(), which is exactly how this was found.
     add_column_if_missing(db_, "memories", "lang", "TEXT");
 
-    // ── 7.1: provenance (docs/memory-plan.md, phase 3) ───────────────────────
+    // ── 7.1: provenance (the memory plan, phase 3) ───────────────────────
     // After the 4.0 rebuild for the same reason as `lang` above. Existing rows
     // get NULL origin ("not recorded", which is the truth) and tainted 0:
     // nothing before 7.1 tracked it, so there is nothing to mark.
@@ -340,7 +340,7 @@ void MemoryStore::migrate() {
         CREATE INDEX IF NOT EXISTS idx_memory_links_to ON memory_links(to_id);
     )sql");
 
-    // ── 7.27: what the memory lab found did nothing (docs/memory-plan.md) ────
+    // ── 7.27: what the memory lab found did nothing (the memory plan) ────
     // The model-judged links ('related', 'elaborates', 'contradicts', …, from
     // the overnight backfill) changed 21 of 648 top-6 slots on yoda's real
     // traffic, none for the better. They go, with the judgments. The host

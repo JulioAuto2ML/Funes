@@ -301,7 +301,7 @@ YAML.
 ## Self-healing
 
 Funes watches itself and fixes what it safely can
-([`docs/self-healing-plan.md`](docs/self-healing-plan.md)):
+(what is pending: [`docs/ROADMAP.md`](docs/ROADMAP.md)):
 
 - **Probes** — library scripts with a `probe:` block, run by the server on a
   timer in their own sandbox (services, internet, the newsletter's LinkedIn
